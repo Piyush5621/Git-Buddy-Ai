@@ -1,0 +1,500 @@
+{
+  "executed_at": "2026-12-08T17:07:13.014247+00:00",
+  "environment": "Django (sqlite)",
+  "configured_model": "gemini-3.5-flash",
+  "test_case_ids": [
+    "TC01",
+    "TC02",
+    "TC03",
+    "TC04",
+    "TC05",
+    "TC06",
+    "TC07",
+    "TC08",
+    "TC09",
+    "TC10"
+  ],
+  "indexing_benchmark": {
+    "github_transport": "mocked_in_memory",
+    "note": "Measures real indexing, AST parsing, dependency resolution, and Django ORM persistence; GitHub HTTP latency is mocked in memory.",
+    "scenarios": [
+      {
+        "scenario": "Scenario A: Initial full indexing",
+        "commit_sha": "sha_a",
+        "total_eligible_files": 100,
+        "stored_files_verified": 100,
+        "new_files": 100,
+        "modified_files": 0,
+        "deleted_files": 0,
+        "unchanged_reused_files": 0,
+        "files_downloaded": 100,
+        "ast_parsed_operations": 100,
+        "resolved_dependencies": 99,
+        "duration_ms": 143.17,
+        "download_reduction_pct": 0.0,
+        "source_and_deps_verified": true
+      },
+      {
+        "scenario": "Scenario B: Modify 5 files and re-index",
+        "commit_sha": "sha_b",
+        "total_eligible_files": 100,
+        "stored_files_verified": 100,
+        "new_files": 0,
+        "modified_files": 5,
+        "deleted_files": 0,
+        "unchanged_reused_files": 95,
+        "files_downloaded": 5,
+        "ast_parsed_operations": 5,
+        "resolved_dependencies": 99,
+        "duration_ms": 187.48,
+        "download_reduction_pct": 95.0,
+        "source_and_deps_verified": true
+      },
+      {
+        "scenario": "Scenario C: Re-index same commit (no changes)",
+        "commit_sha": "sha_b",
+        "total_eligible_files": 100,
+        "stored_files_verified": 100,
+        "new_files": 0,
+        "modified_files": 0,
+        "deleted_files": 0,
+        "unchanged_reused_files": 100,
+        "files_downloaded": 0,
+        "ast_parsed_operations": 0,
+        "resolved_dependencies": 99,
+        "duration_ms": 221.62,
+        "download_reduction_pct": 100.0,
+        "source_and_deps_verified": true
+      },
+      {
+        "scenario": "Scenario D: Add 3, delete 2, rename 2 files",
+        "commit_sha": "sha_d",
+        "total_eligible_files": 101,
+        "stored_files_verified": 101,
+        "new_files": 5,
+        "modified_files": 0,
+        "deleted_files": 4,
+        "unchanged_reused_files": 98,
+        "files_downloaded": 3,
+        "ast_parsed_operations": 5,
+        "resolved_dependencies": 98,
+        "duration_ms": 219.57,
+        "download_reduction_pct": 97.0,
+        "source_and_deps_verified": true
+      }
+    ]
+  },
+  "retrieval_and_prompts": {
+    "runs_per_case": 5,
+    "overall_retrieval_timing": {
+      "runs": 50,
+      "min_ms": 3.1,
+      "max_ms": 8.39,
+      "avg_ms": 4.93,
+      "median_ms": 4.78
+    },
+    "cases": [
+      {
+        "case_id": "TC01",
+        "requires_cross_file": false,
+        "expected_supporting_files": [],
+        "expected_supporting_files_retrieved": [],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "orders/pricing.py:module"
+        ],
+        "relevant_snippets_selected": 1,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 3.41,
+        "retrieved_source_chars": 97,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 7.52,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 3.13,
+          "max_ms": 4.39,
+          "avg_ms": 3.82,
+          "median_ms": 3.94
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 248,
+          "diff_only_prompt_chars": 1272,
+          "rag_retrieved_context_chars": 355,
+          "rag_total_prompt_chars": 1629,
+          "hypothetical_full_repo_source_chars": 98
+        },
+        "cross_file_audit": null
+      },
+      {
+        "case_id": "TC02",
+        "requires_cross_file": false,
+        "expected_supporting_files": [],
+        "expected_supporting_files_retrieved": [],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "orders/api.py:parse_order_payload"
+        ],
+        "relevant_snippets_selected": 1,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 5.22,
+        "retrieved_source_chars": 103,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 8.43,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 3.15,
+          "max_ms": 5.7,
+          "avg_ms": 4.26,
+          "median_ms": 3.78
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 257,
+          "diff_only_prompt_chars": 1277,
+          "rag_retrieved_context_chars": 353,
+          "rag_total_prompt_chars": 1632,
+          "hypothetical_full_repo_source_chars": 104
+        },
+        "cross_file_audit": null
+      },
+      {
+        "case_id": "TC03",
+        "requires_cross_file": true,
+        "expected_supporting_files": [
+          "accounts/permissions.py"
+        ],
+        "expected_supporting_files_retrieved": [
+          "accounts/permissions.py"
+        ],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "orders/views.py:get_workspace_orders",
+          "accounts/permissions.py:has_workspace_access"
+        ],
+        "relevant_snippets_selected": 2,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 4.57,
+        "retrieved_source_chars": 405,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 9.24,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 3.41,
+          "max_ms": 5.11,
+          "avg_ms": 4.2,
+          "median_ms": 3.96
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 290,
+          "diff_only_prompt_chars": 1312,
+          "rag_retrieved_context_chars": 789,
+          "rag_total_prompt_chars": 2103,
+          "hypothetical_full_repo_source_chars": 463
+        },
+        "cross_file_audit": {
+          "changed_file": "orders/views.py",
+          "expected_related_files": [
+            "accounts/permissions.py"
+          ],
+          "actually_retrieved_files": [
+            "accounts/permissions.py",
+            "orders/views.py"
+          ],
+          "sufficient": true
+        }
+      },
+      {
+        "case_id": "TC04",
+        "requires_cross_file": false,
+        "expected_supporting_files": [],
+        "expected_supporting_files_retrieved": [],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "reports/queries.py:fetch_user_orders"
+        ],
+        "relevant_snippets_selected": 1,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 4.21,
+        "retrieved_source_chars": 171,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 6.99,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 3.37,
+          "max_ms": 5.08,
+          "avg_ms": 3.91,
+          "median_ms": 3.48
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 299,
+          "diff_only_prompt_chars": 1324,
+          "rag_retrieved_context_chars": 424,
+          "rag_total_prompt_chars": 1750,
+          "hypothetical_full_repo_source_chars": 172
+        },
+        "cross_file_audit": null
+      },
+      {
+        "case_id": "TC05",
+        "requires_cross_file": true,
+        "expected_supporting_files": [
+          "billing/ledger.py"
+        ],
+        "expected_supporting_files_retrieved": [
+          "billing/ledger.py"
+        ],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "billing/checkout.py:settle_invoice",
+          "billing/ledger.py:module"
+        ],
+        "relevant_snippets_selected": 2,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 4.84,
+        "retrieved_source_chars": 449,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 10.03,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 4.86,
+          "max_ms": 6.81,
+          "avg_ms": 5.73,
+          "median_ms": 5.97
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 399,
+          "diff_only_prompt_chars": 1425,
+          "rag_retrieved_context_chars": 816,
+          "rag_total_prompt_chars": 2243,
+          "hypothetical_full_repo_source_chars": 514
+        },
+        "cross_file_audit": {
+          "changed_file": "billing/checkout.py",
+          "expected_related_files": [
+            "billing/ledger.py"
+          ],
+          "actually_retrieved_files": [
+            "billing/checkout.py",
+            "billing/ledger.py"
+          ],
+          "sufficient": true
+        }
+      },
+      {
+        "case_id": "TC06",
+        "requires_cross_file": true,
+        "expected_supporting_files": [
+          "inventory/stock.py"
+        ],
+        "expected_supporting_files_retrieved": [
+          "inventory/stock.py"
+        ],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "orders/fulfillment.py:confirm_order",
+          "inventory/stock.py:module"
+        ],
+        "relevant_snippets_selected": 2,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 8.36,
+        "retrieved_source_chars": 308,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 11.86,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 5.7,
+          "max_ms": 8.39,
+          "avg_ms": 7.21,
+          "median_ms": 6.92
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 244,
+          "diff_only_prompt_chars": 1272,
+          "rag_retrieved_context_chars": 678,
+          "rag_total_prompt_chars": 1952,
+          "hypothetical_full_repo_source_chars": 354
+        },
+        "cross_file_audit": {
+          "changed_file": "orders/fulfillment.py",
+          "expected_related_files": [
+            "inventory/stock.py"
+          ],
+          "actually_retrieved_files": [
+            "inventory/stock.py",
+            "orders/fulfillment.py"
+          ],
+          "sufficient": true
+        }
+      },
+      {
+        "case_id": "TC07",
+        "requires_cross_file": true,
+        "expected_supporting_files": [
+          "notifications/mailer.py"
+        ],
+        "expected_supporting_files_retrieved": [
+          "notifications/mailer.py"
+        ],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "notifications/dispatch.py:notify_failure",
+          "notifications/mailer.py:send_alert"
+        ],
+        "relevant_snippets_selected": 2,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 5.96,
+        "retrieved_source_chars": 236,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 15.68,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 5.36,
+          "max_ms": 7.33,
+          "avg_ms": 6.39,
+          "median_ms": 6.42
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 258,
+          "diff_only_prompt_chars": 1290,
+          "rag_retrieved_context_chars": 608,
+          "rag_total_prompt_chars": 1900,
+          "hypothetical_full_repo_source_chars": 284
+        },
+        "cross_file_audit": {
+          "changed_file": "notifications/dispatch.py",
+          "expected_related_files": [
+            "notifications/mailer.py"
+          ],
+          "actually_retrieved_files": [
+            "notifications/dispatch.py",
+            "notifications/mailer.py"
+          ],
+          "sufficient": true
+        }
+      },
+      {
+        "case_id": "TC08",
+        "requires_cross_file": true,
+        "expected_supporting_files": [
+          "accounts/models.py"
+        ],
+        "expected_supporting_files_retrieved": [
+          "accounts/models.py"
+        ],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "orders/exports.py:export_order_rows",
+          "accounts/models.py:module"
+        ],
+        "relevant_snippets_selected": 2,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 4.65,
+        "retrieved_source_chars": 232,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 12.18,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 4.67,
+          "max_ms": 5.9,
+          "avg_ms": 5.36,
+          "median_ms": 5.5
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 343,
+          "diff_only_prompt_chars": 1367,
+          "rag_retrieved_context_chars": 598,
+          "rag_total_prompt_chars": 1967,
+          "hypothetical_full_repo_source_chars": 280
+        },
+        "cross_file_audit": {
+          "changed_file": "orders/exports.py",
+          "expected_related_files": [
+            "accounts/models.py"
+          ],
+          "actually_retrieved_files": [
+            "accounts/models.py",
+            "orders/exports.py"
+          ],
+          "sufficient": true
+        }
+      },
+      {
+        "case_id": "TC09",
+        "requires_cross_file": false,
+        "expected_supporting_files": [],
+        "expected_supporting_files_retrieved": [],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "integrations/webhook_client.py:build_request"
+        ],
+        "relevant_snippets_selected": 1,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 5.85,
+        "retrieved_source_chars": 77,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 20.5,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 3.39,
+          "max_ms": 5.87,
+          "avg_ms": 4.23,
+          "median_ms": 3.98
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 281,
+          "diff_only_prompt_chars": 1318,
+          "rag_retrieved_context_chars": 338,
+          "rag_total_prompt_chars": 1658,
+          "hypothetical_full_repo_source_chars": 136
+        },
+        "cross_file_audit": null
+      },
+      {
+        "case_id": "TC10",
+        "requires_cross_file": false,
+        "expected_supporting_files": [],
+        "expected_supporting_files_retrieved": [],
+        "missing_required_evidence": [],
+        "retrieved_symbols": [
+          "orders/formatting.py:format_cents"
+        ],
+        "relevant_snippets_selected": 1,
+        "irrelevant_snippets_selected": 0,
+        "context_truncated": false,
+        "retrieval_duration_ms": 3.09,
+        "retrieved_source_chars": 69,
+        "sufficient_for_cross_file": true,
+        "indexing_ms": 9.92,
+        "retrieval_timing": {
+          "runs": 5,
+          "min_ms": 3.1,
+          "max_ms": 4.88,
+          "avg_ms": 4.14,
+          "median_ms": 4.64
+        },
+        "prompt_sizes": {
+          "diff_only_source_chars": 451,
+          "diff_only_prompt_chars": 1478,
+          "rag_retrieved_context_chars": 319,
+          "rag_total_prompt_chars": 1799,
+          "hypothetical_full_repo_source_chars": 115
+        },
+        "cross_file_audit": null
+      }
+    ]
+  },
+  "review_evaluation": {
+    "status": "skipped",
+    "reason": "Live Gemini evaluation not enabled (default safe mode; pass --live-gemini to execute).",
+    "configured_model": "gemini-3.5-flash",
+    "planned_requests": 20
+  }
+}

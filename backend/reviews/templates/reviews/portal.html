@@ -1,6 +1,6 @@
 {% extends "reviews/base.html" %}
 
-{% block title %}CodeReview AI — Django Portal & Quick CSRF Audit{% endblock %}
+{% block title %}GitBuddy AI — Django Portal &amp; Quick CSRF Audit{% endblock %}
 
 {% block content %}
 <div class="grid">
@@ -71,7 +71,7 @@
             <div class="muted">{{ issue.suggested_fix }}</div>
           </div>
         {% empty %}
-          <p class="muted" style="margin-top:10px;">No issues detected in this snippet.</p>
+          <p class="muted" style="margin-top:10px;">No findings recorded.</p>
         {% endfor %}
       </div>
     {% endif %}

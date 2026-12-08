@@ -1,88 +1,202 @@
-import { useState } from "react";
-import Background from "./components/Background";
+import { useEffect, useRef, useState } from "react";
 import OrgSwitcher from "./components/OrgSwitcher";
+import { BrandLogo, LoadingPanel, ThemeToggle } from "./components/ui";
 import { useAuth } from "./context/AuthContext";
+import AIUsagePage from "./pages/AIUsagePage";
 import DashboardPage from "./pages/DashboardPage";
 import HistoryPage from "./pages/HistoryPage";
 import LandingPage from "./pages/LandingPage";
+import RepositoriesPage from "./pages/RepositoriesPage";
 import ReviewPage from "./pages/ReviewPage";
 import SettingsPage from "./pages/SettingsPage";
 
+const NAV_ITEMS = [
+  { id: "dashboard", label: "Overview" },
+  { id: "repositories", label: "Repositories" },
+  { id: "review", label: "Reviews" },
+  { id: "ai-usage", label: "AI Usage" },
+  { id: "history", label: "History" },
+  { id: "settings", label: "Settings" },
+];
+
+function NavIcon({ id }) {
+  switch (id) {
+    case "dashboard":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" />
+          <rect x="14" y="3" width="7" height="7" />
+          <rect x="14" y="14" width="7" height="7" />
+          <rect x="3" y="14" width="7" height="7" />
+        </svg>
+      );
+    case "repositories":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <line x1="6" y1="3" x2="6" y2="15" />
+          <circle cx="18" cy="6" r="3" />
+          <circle cx="6" cy="18" r="3" />
+          <path d="M18 9a9 9 0 0 1-9 9" />
+        </svg>
+      );
+    case "review":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polyline points="16 18 22 12 16 6" />
+          <polyline points="8 6 2 12 8 18" />
+        </svg>
+      );
+    case "ai-usage":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <line x1="18" y1="20" x2="18" y2="10" />
+          <line x1="12" y1="20" x2="12" y2="4" />
+          <line x1="6" y1="20" x2="6" y2="14" />
+        </svg>
+      );
+    case "history":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </svg>
+      );
+    default:
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      );
+  }
+}
+
 export default function App() {
-  const [tab, setTab] = useState("dashboard");
-  const [loadedReview, setLoadedReview] = useState(null);
-  const [openCount, setOpenCount] = useState(0);
-
-  const {
-    user,
-    activeOrg,
-    loading,
-    loginWithGitHub,
-    loginWithDemo,
-    logout,
-    authError,
-    setAuthError,
-  } = useAuth();
-
-  function openReview(review) {
-    setLoadedReview(review);
-    setOpenCount((count) => count + 1);
-    setTab("review");
-  }
-
-  function handleNewReview() {
-    setLoadedReview(null);
-    setTab("review");
-  }
-
+  const { loading, user, activeOrg } = useAuth();
   if (loading) {
     return (
-      <>
-        <Background />
-        <div className="dashboard-loading" style={{ height: "100vh" }}>
-          <div className="loading-spinner" aria-hidden="true" />
-          <p className="muted">Authenticating workspace & session…</p>
-        </div>
-      </>
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: "24px" }}>
+        <LoadingPanel message="Authenticating workspace and session…" />
+      </div>
     );
   }
 
   if (!user) {
-    return (
-      <>
-        <Background />
-        <LandingPage />
-      </>
-    );
+    return <LandingPage />;
   }
 
-  const userAvatar =
-    user?.profile?.avatar_url ||
-    (user?.username
-      ? `https://api.dicebear.com/7.x/identicon/svg?seed=${user.username}`
-      : null);
+  return <Workspace key={user.id + "/" + activeOrg?.id} />;
+}
+
+function Workspace() {
+  const [tab, setTab] = useState("dashboard");
+  const [loadedReview, setLoadedReview] = useState(null);
+  const [openCount, setOpenCount] = useState(0);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef(null);
+
+  const { user, activeOrg, logout, authError, setAuthError } = useAuth();
+
+  useEffect(() => {
+    function handleOutside(e) {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target)) {
+        setUserMenuOpen(false);
+      }
+    }
+    function handleEscape(e) {
+      if (e.key === "Escape") {
+        setUserMenuOpen(false);
+        setMobileMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, []);
+
+  function navigateTo(nextTab) {
+    setTab(nextTab);
+    setMobileMenuOpen(false);
+  }
+
+  function openReview(review) {
+    setLoadedReview(review);
+    setOpenCount((count) => count + 1);
+    navigateTo("review");
+  }
+
+  function handleNewReview() {
+    setOpenCount((count) => count + 1);
+    setLoadedReview(null);
+    navigateTo("review");
+  }
+
+  const currentNav = NAV_ITEMS.find((item) => item.id === tab) || NAV_ITEMS[0];
+  const userAvatar = user?.profile?.avatar_url || null;
 
   return (
-    <>
-      <Background />
-      <div className="app-container">
+    <div className="app-shell">
+      <div
+        className={`sidebar-backdrop ${mobileMenuOpen ? "is-open" : ""}`}
+        onClick={() => setMobileMenuOpen(false)}
+        aria-hidden="true"
+      />
+
+      <aside
+        className={`sidebar ${sidebarCollapsed ? "is-collapsed" : ""} ${mobileMenuOpen ? "is-mobile-open" : ""}`}
+        aria-label="Primary Sidebar"
+      >
+        <div className="sidebar-top">
+          <button type="button" className="brand-btn" onClick={() => navigateTo("dashboard")}>
+            <BrandLogo size={20} />
+            <span className="brand-name">GitBuddy AI</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {sidebarCollapsed ? "»" : "«"}
+          </button>
+        </div>
+
+        <OrgSwitcher />
+
+        <nav className="sidebar-nav" aria-label="Main Navigation">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-nav={item.id}
+              aria-current={tab === item.id ? "page" : undefined}
+              className={`nav-item ${tab === item.id ? "is-active" : ""}`}
+              onClick={() => navigateTo(item.id)}
+              title={item.label}
+            >
+              <NavIcon id={item.id} />
+              <span className="nav-label">{item.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <span className="sidebar-footer-meta">
+            {user?.profile?.github_id ? "GitHub OAuth" : "Demo session"}
+          </span>
+        </div>
+      </aside>
+
+      <div className="shell-main">
         {authError && (
-          <div className="auth-alert-banner">
+          <div className="auth-alert-banner" role="alert">
             <div className="auth-alert-content">
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="12" cy="12" r="10" />
-                <line x1="12" y1="8" x2="12" y2="12" />
-                <line x1="12" y1="16" x2="12.01" y2="16" />
-              </svg>
               <span>{authError}</span>
             </div>
             <button
@@ -96,218 +210,83 @@ export default function App() {
           </div>
         )}
 
-        <header className="navbar-wrapper">
-          <nav className="navbar glass" aria-label="Main Navigation">
-            <div className="nav-left">
-              <button
-                type="button"
-                className="brand-btn"
-                onClick={() => setTab("dashboard")}
-              >
-                <svg
-                  className="brand-logo"
-                  width="22"
-                  height="22"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="url(#brand-grad)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <defs>
-                    <linearGradient id="brand-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#6D5BFF" />
-                      <stop offset="100%" stopColor="#1FB6D4" />
-                    </linearGradient>
-                  </defs>
-                  <polygon points="12 2 2 7 12 12 22 7 12 2" />
-                  <polyline points="2 17 12 22 22 17" />
-                  <polyline points="2 12 12 17 22 12" />
-                </svg>
-                <span className="brand-name">CodeReview AI</span>
-              </button>
+        <header className="topbar">
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm mobile-menu-btn"
+              onClick={() => setMobileMenuOpen((o) => !o)}
+              aria-label="Toggle navigation menu"
+              aria-expanded={mobileMenuOpen}
+            >
+              Menu
+            </button>
 
-              <div className="nav-divider" />
-              <OrgSwitcher />
+            <div className="breadcrumbs">
+              <span className="breadcrumb-org">{activeOrg?.name || "Workspace"}</span>
+              <span className="breadcrumb-sep" aria-hidden="true">/</span>
+              <span className="breadcrumb-page">{currentNav.label}</span>
             </div>
+          </div>
 
-            <div className="tabs" role="tablist">
+          <div className="topbar-right">
+            <ThemeToggle />
+
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleNewReview}>
+              + New Review
+            </button>
+
+            <div className="user-menu-wrap" ref={userMenuRef}>
               <button
                 type="button"
-                role="tab"
-                aria-selected={tab === "dashboard"}
-                className={`tab-btn ${tab === "dashboard" ? "is-active" : ""}`}
-                onClick={() => setTab("dashboard")}
+                className="user-menu-btn"
+                onClick={() => setUserMenuOpen((o) => !o)}
+                aria-expanded={userMenuOpen}
+                aria-haspopup="menu"
               >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="3" y="3" width="7" height="7" />
-                  <rect x="14" y="3" width="7" height="7" />
-                  <rect x="14" y="14" width="7" height="7" />
-                  <rect x="3" y="14" width="7" height="7" />
-                </svg>
-                Overview
+                {userAvatar && (
+                  <img src={userAvatar} alt={user.username} className="user-nav-avatar" />
+                )}
+                <span className="user-nav-name">{user.first_name || user.username}</span>
+                <span aria-hidden="true">▾</span>
               </button>
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "review"}
-                className={`tab-btn ${tab === "review" ? "is-active" : ""}`}
-                onClick={() => setTab("review")}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="16 18 22 12 16 6" />
-                  <polyline points="8 6 2 12 8 18" />
-                </svg>
-                Audit Workspace
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "history"}
-                className={`tab-btn ${tab === "history" ? "is-active" : ""}`}
-                onClick={() => setTab("history")}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="12" cy="12" r="10" />
-                  <polyline points="12 6 12 12 16 14" />
-                </svg>
-                History
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "settings"}
-                className={`tab-btn ${tab === "settings" ? "is-active" : ""}`}
-                onClick={() => setTab("settings")}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                </svg>
-                Integrations
-              </button>
-            </div>
-
-            <div className="nav-right">
-              {user ? (
-                <div className="user-profile-menu">
-                  {userAvatar && (
-                    <img
-                      src={userAvatar}
-                      alt={user.username}
-                      className="user-nav-avatar"
-                    />
-                  )}
-                  <span className="user-nav-name">
-                    {user.first_name || user.username}
-                  </span>
+              {userMenuOpen && (
+                <div className="dropdown-panel" role="menu">
+                  <div className="dropdown-header">
+                    <div style={{ fontWeight: 600, fontSize: "0.8125rem" }}>
+                      {user.first_name || user.username}
+                    </div>
+                    <div className="muted" style={{ fontSize: "0.75rem" }}>
+                      @{user.username}
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    className="user-logout-btn"
-                    onClick={logout}
-                    title="Sign Out"
+                    role="menuitem"
+                    className="dropdown-item"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      navigateTo("settings");
+                    }}
                   >
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                      <polyline points="16 17 21 12 16 7" />
-                      <line x1="21" y1="12" x2="9" y2="12" />
-                    </svg>
+                    Settings
                   </button>
-                </div>
-              ) : (
-                <div className="auth-actions-group">
                   <button
                     type="button"
-                    className="btn-github-oauth"
-                    onClick={loginWithGitHub}
-                    title="Sign in with your GitHub account"
+                    role="menuitem"
+                    className="dropdown-item is-danger user-logout-btn"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      logout();
+                    }}
                   >
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z" />
-                    </svg>
-                    Sign in with GitHub
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn-demo-oauth"
-                    onClick={() => loginWithDemo("developer")}
-                    title="1-Click Demo Login for quick testing"
-                  >
-                    Demo
+                    Sign out
                   </button>
                 </div>
               )}
-
-              <button
-                type="button"
-                className="btn-primary-sm"
-                onClick={handleNewReview}
-              >
-                + Audit Code
-              </button>
             </div>
-          </nav>
+          </div>
         </header>
 
         <main className="main-content" key={activeOrg?.id || "default"}>
@@ -315,18 +294,23 @@ export default function App() {
             <DashboardPage
               onOpenReview={openReview}
               onNavigateToReview={handleNewReview}
+              onNavigateToAIUsage={() => navigateTo("ai-usage")}
             />
           )}
 
+          {tab === "repositories" && <RepositoriesPage />}
+
           <div className={tab === "review" ? "tab-pane" : "tab-pane is-hidden"}>
-            <ReviewPage loadedReview={loadedReview} openCount={openCount} />
+            <ReviewPage key={openCount} loadedReview={loadedReview} openCount={openCount} />
           </div>
+
+          {tab === "ai-usage" && <AIUsagePage onOpenReview={openReview} />}
 
           {tab === "history" && <HistoryPage onOpen={openReview} />}
 
           {tab === "settings" && <SettingsPage />}
         </main>
       </div>
-    </>
+    </div>
   );
 }

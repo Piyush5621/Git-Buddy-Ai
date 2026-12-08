@@ -1,52 +1,122 @@
-import { useState, useRef, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { chatWithIssueAI } from "../api";
+import { SeverityBadge } from "./ui";
+
+const SUGGESTED_QUESTIONS = [
+  "Explain this issue.",
+  "Why does this problem occur?",
+  "Explain the suggested fix.",
+  "Is there another approach?",
+  "How can I test this issue?",
+];
+
+function MessageContent({ content }) {
+  const parts = String(content || "").split(/(```[\s\S]*?```)/g);
+  return (
+    <div style={{ display: "grid", gap: "8px" }}>
+      {parts.map((part, idx) => {
+        if (part.startsWith("```") && part.endsWith("```")) {
+          const inner = part.slice(3, -3);
+          const firstNewline = inner.indexOf("\n");
+          const lang = firstNewline >= 0 ? inner.slice(0, firstNewline).trim() : "";
+          const code = firstNewline >= 0 ? inner.slice(firstNewline + 1) : inner;
+          return <CodeSnippet key={idx} lang={lang} code={code} />;
+        }
+        return (
+          <div key={idx} style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+            {part}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function CodeSnippet({ lang, code }) {
+  const [copied, setCopied] = useState(false);
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+    }
+  }
+  return (
+    <div className="chat-code-block">
+      <div className="chat-code-head">
+        <span>{lang || "code"}</span>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={handleCopy}>
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre>
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
 
 export default function AIChatDrawer({ issue, onClose }) {
   const [messages, setMessages] = useState([
     {
       role: "model",
-      content: `👋 Hi! I'm your **AI Code Review Assistant**. I've analyzed this finding in \`${issue.file || "your code"}\`.\n\nYou can ask me to write a custom unit test, explain why this vulnerability matters, or provide alternative ways to refactor the code!`,
+      content: `Ask follow-up questions about this ${issue.severity} finding${issue.file ? ` in ${issue.file}` : ""}.`,
     },
   ]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [failedQuestion, setFailedQuestion] = useState("");
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    messagesEndRef.current?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   }, [messages, loading]);
 
   useEffect(() => {
     inputRef.current?.focus();
-  }, []);
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
-  async function handleSend(textToSend) {
+  async function handleSend(textToSend, isRetry = false) {
     const question = (textToSend || input).trim();
     if (!question || loading) return;
 
-    const userMsg = { role: "user", content: question };
-    const nextMessages = [...messages, userMsg];
-    setMessages(nextMessages);
-    setInput("");
+    const history = messages
+      .slice(1)
+      .filter((m) => !m.isError)
+      .slice(-6)
+      .map(({ role, content }) => ({ role, content: content.slice(0, 4000) }));
+
+    if (!isRetry) {
+      setMessages((prev) => [...prev, { role: "user", content: question }]);
+      setInput("");
+    } else {
+      setMessages((prev) => prev.filter((m) => !m.isError));
+    }
+    setFailedQuestion("");
     setLoading(true);
 
     try {
-      const history = nextMessages
-        .filter((m) => m.role === "user" || m.role === "model")
-        .map((m) => ({ role: m.role, content: m.content }));
-
       const res = await chatWithIssueAI(issue.id, question, history);
       setMessages((prev) => [
         ...prev,
         { role: "model", content: res.response || "No response received." },
       ]);
     } catch (err) {
+      setFailedQuestion(question);
       setMessages((prev) => [
         ...prev,
         {
           role: "model",
-          content: `⚠️ **Error:** ${err.message || "Failed to communicate with AI."}`,
+          isError: true,
+          content: err.message || "Failed to communicate with AI.",
         },
       ]);
     } finally {
@@ -54,54 +124,44 @@ export default function AIChatDrawer({ issue, onClose }) {
     }
   }
 
-  function handleKeyDown(e) {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  }
-
-  const promptChips = [
-    { label: "💡 Explain in plain English", query: "Can you explain this issue in simple, beginner-friendly terms?" },
-    { label: "🧪 Generate unit test", query: "Write a complete unit test covering this bug and verifying the fix." },
-    { label: "🛡️ Step-by-step fix", query: "Give me the exact step-by-step fix and explain any edge cases to watch out for." },
-    { label: "⚡ Performance impact", query: "What is the performance or security impact if this is left unfixed?" },
-  ];
-
   return (
-    <aside className="ai-chat-drawer-overlay" onClick={onClose}>
-      <div className="ai-chat-drawer glass" onClick={(e) => e.stopPropagation()}>
+    <div className="ai-chat-drawer-overlay" onClick={onClose}>
+      <aside
+        className="ai-chat-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="chat-drawer-title"
+        onClick={(e) => e.stopPropagation()}
+      >
         <header className="chat-drawer-header">
-          <div className="chat-drawer-title-group">
-            <div className="chat-ai-badge">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-              </svg>
-              <span>AI Issue Architect</span>
+          <div style={{ display: "grid", gap: "6px", minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <SeverityBadge severity={issue.severity} />
+              <span className="badge">{issue.category}</span>
+              <span className="badge">{issue.line ? `Line ${issue.line}` : "File-level"}</span>
+              {issue.validation_status && (
+                <span className="badge">{issue.validation_status.replace(/_/g, " ")}</span>
+              )}
             </div>
-            <h3 className="chat-issue-title">{issue.problem}</h3>
-            <div className="chat-issue-meta">
-              <span className={`badge sev-${issue.severity}`}>{issue.severity}</span>
-              <span className="category">{issue.category}</span>
-              <span className="file-tag">{issue.file || "General"}</span>
-              <span className="line-tag">{issue.line ? `Line ${issue.line}` : "File-level"}</span>
-            </div>
+            <h2 id="chat-drawer-title" style={{ fontSize: "0.9375rem", fontWeight: 600 }}>
+              {issue.problem}
+            </h2>
           </div>
-          <button type="button" className="chat-close-btn" onClick={onClose} aria-label="Close Drawer">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close chat">
             ✕
           </button>
         </header>
 
         <div className="chat-chips-bar">
-          {promptChips.map((chip, idx) => (
+          {SUGGESTED_QUESTIONS.map((q) => (
             <button
-              key={idx}
+              key={q}
               type="button"
-              className="chat-chip-btn"
-              onClick={() => handleSend(chip.query)}
+              className="btn btn-secondary btn-sm"
+              onClick={() => handleSend(q)}
               disabled={loading}
             >
-              {chip.label}
+              {q}
             </button>
           ))}
         </div>
@@ -110,18 +170,31 @@ export default function AIChatDrawer({ issue, onClose }) {
           {messages.map((m, idx) => (
             <div key={idx} className={`chat-message-row ${m.role === "user" ? "is-user" : "is-ai"}`}>
               <div className="chat-message-bubble">
-                <div className="chat-message-text" style={{ whiteSpace: "pre-wrap" }}>
-                  {m.content}
-                </div>
+                {m.isError ? (
+                  <div style={{ display: "grid", gap: "8px" }}>
+                    <span className="error-text">{m.content}</span>
+                    {failedQuestion && (
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleSend(failedQuestion, true)}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <MessageContent content={m.content} />
+                )}
               </div>
             </div>
           ))}
           {loading && (
             <div className="chat-message-row is-ai">
-              <div className="chat-message-bubble is-loading">
-                <span className="dot-pulse" />
-                <span className="dot-pulse" />
-                <span className="dot-pulse" />
+              <div className="chat-message-bubble">
+                <span className="muted">Generating response…</span>
               </div>
             </div>
           )}
@@ -130,37 +203,36 @@ export default function AIChatDrawer({ issue, onClose }) {
 
         <footer className="chat-input-footer">
           <form
+            className="chat-input-form"
             onSubmit={(e) => {
               e.preventDefault();
               handleSend();
             }}
-            className="chat-input-form"
           >
+            <label htmlFor="chat-question-input" className="sr-only">
+              Ask a question about this finding
+            </label>
             <input
+              id="chat-question-input"
               ref={inputRef}
               type="text"
-              placeholder="Ask a question about this bug or fix..."
+              className="input chat-text-input"
+              placeholder="Ask a question about this finding…"
+              maxLength={4000}
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
               disabled={loading}
-              className="chat-text-input"
             />
             <button
               type="submit"
+              className="btn btn-primary"
               disabled={loading || !input.trim()}
-              className="chat-send-btn"
-              title="Send (Enter)"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="22" y1="2" x2="11" y2="13" />
-                <polygon points="22 2 15 22 11 13 2 9 22 2" />
-              </svg>
+              Send
             </button>
           </form>
-          <div className="chat-footer-credit">Powered by Gemini 3.5 Flash • Context-aware assistant</div>
         </footer>
-      </div>
-    </aside>
+      </aside>
+    </div>
   );
 }

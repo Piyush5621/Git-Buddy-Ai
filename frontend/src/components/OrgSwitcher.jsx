@@ -16,8 +16,18 @@ export default function OrgSwitcher() {
         setIsCreating(false);
       }
     }
+    function handleEscape(event) {
+      if (event.key === "Escape") {
+        setIsOpen(false);
+        setIsCreating(false);
+      }
+    }
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
   }, []);
 
   async function handleCreate(e) {
@@ -42,6 +52,8 @@ export default function OrgSwitcher() {
       <button
         type="button"
         className="org-switcher-btn"
+        aria-expanded={isOpen}
+        aria-haspopup="menu"
         onClick={() => setIsOpen(!isOpen)}
         title="Switch Organization / Workspace"
       >
@@ -70,7 +82,7 @@ export default function OrgSwitcher() {
       </button>
 
       {isOpen && (
-        <div className="org-dropdown-menu glass">
+        <div className="org-dropdown-menu" role="menu">
           <div className="org-dropdown-header">
             <span className="org-dropdown-title">Workspaces & Teams</span>
             {user && <span className="org-user-tag">@{user.username}</span>}
@@ -152,14 +164,14 @@ export default function OrgSwitcher() {
                 <div className="org-create-actions">
                   <button
                     type="submit"
-                    className="org-create-submit"
+                    className="btn btn-primary btn-sm"
                     disabled={createLoading || !newOrgName.trim()}
                   >
                     {createLoading ? "Creating..." : "Add"}
                   </button>
                   <button
                     type="button"
-                    className="org-create-cancel"
+                    className="btn btn-secondary btn-sm"
                     onClick={() => {
                       setIsCreating(false);
                       setNewOrgName("");

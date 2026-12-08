@@ -1,0 +1,38 @@
+# AI review pipeline
+
+1. Validate the snippet and language or fetch reviewable GitHub patches. Direct code is capped at 15,000 characters and the language at 30. PR ingestion reads up to two pages of 30 files, selects up to eight patches and truncates at a complete line within 8,000 characters. Binary, generated, lockfile and long-line filters can reduce coverage.
+2. Look up the input and model in a five-minute workspace-scoped process cache. A hit reuses analysis while still creating a distinct review. Concurrent misses and multiple worker processes can make separate calls.
+3. Number snippet lines from one. For patches, retain unified hunk headers. Prompt Gemini for bugs, security issues and missing error handling on added lines. System guidance treats embedded content as data. Common credential assignments and recognizable token formats are masked on the provider path. Pattern masking cannot cover every secret.
+4. Request a JSON object with summary and issue array. Each issue requires line, severity, category, problem, why_it_matters, suggested_fix and confidence. Configure the preferred model through GEMINI_MODEL. The default is gemini-2.5-flash. A missing custom model can fall through to the default. The client uses a 20-second request timeout and a single SDK attempt. Quota errors bypass repeated model requests.
+5. Validate each candidate. Severity is high, medium or low. Confidence must be an integer from 80 through 100 and reflects the model's estimate. Four explanation fields must contain text. Out-of-range source lines become file-level. PR findings must map to an actual addition using each hunk's new-file start. Removed and context lines cannot receive findings.
+6. Save findings and provenance. Status ai means Gemini supplied the analysis of the selected input. Heuristic means local checks ran for SQL concatenation, hardcoded credential assignments and possible division errors. Partial covers incomplete processing, mixed provenance, rejected findings or truncated scope. Unknown identifies earlier records. If every per-file call raises, the API returns a failure. Asynchronous webhook jobs call `analyze_patches(..., defer_transient=job.attempts < MAX_ATTEMPTS)` inside Celery so transient Gemini failures trigger bounded exponential-backoff retries before falling back or failing.
+
+Issue chat (`POST /api/issues/{id}/chat/`) resolves full finding provenance on the backend (`title`, `root_cause`, `potential_impact`, `original_source`, `proposed_replacement`, `supporting_evidence`, `validation_status`, `validation_reason`, `commit_sha`, `context_warnings`) as untrusted user content, along with up to six prior messages and the current question (each bounded to 4,000 characters). Provider credentials and full repository contents are outside the chat context. Review confidence, empty output and the dashboard health score do not establish correctness.
+
+## Structural RAG augmentation & generation (Phase 3A)
+
+PR reviews support three context modes: `repository_aware` (PR diff + commit-matched retrieved repository context), `diff_only` (PR diff without repository context), and `standalone` (manual code snippet). Heuristic fallback (`status="heuristic"`) is never labeled `repository_aware`.
+
+1. `fetch_pr_metadata` retrieves the PR head commit SHA and fork status. `extract_changed_files_from_patches` extracts added new-file line numbers and marks removed files as `deleted`.
+2. `resolve_pr_context` checks for a `RepositoryIndexVersion` matching the exact PR head `commit_sha`. In the webhook worker (`process_delivery`), a missing index schedules a non-blocking `IndexingJob(target_commit=head_sha, is_branch_head=False)` once and reschedules delivery; if indexing fails or times out, the review falls back to `diff_only`.
+3. `review_code(..., repo_context=...)` appends retrieved snippets up to `MAX_COMBINED_PROMPT_CHARS = 32,000` without ever truncating the PR diff, treating all retrieved code and diffs as untrusted data.
+4. `Review` persists `context_mode`, `commit_sha`, `index_version`, and `context_metadata` (measured retrieval/Gemini/total timings, SDK `token_usage` when present, immutable `context_references`, `warnings`, and `fallback_reason`).
+
+## Evidence validation & inline PR comments (Phase 3B)
+
+`evidence_validation.py` validates each Gemini finding strictly against the exact source, diff lines, and `repo_context["context"]` snippets sent to Gemini (never against un-retrieved files or a newer index, and never silently correcting invented paths/lines/symbols):
+- `source_verified`: Primary file, line range, optional quote, optional `CodeSymbol`, and all `supporting_evidence` items match supplied evidence.
+- `partially_supported`: Primary reference matches, but one or more supporting references are missing or mismatched.
+- `unsupported`: Primary file, lines, quote, symbol, or commit SHA cannot be verified.
+- `not_applicable`: Legacy or heuristic fallback findings.
+
+`runtime_verified` is always `False` — source verification confirms only that cited code exists at the claimed location, not that the bug or fix was runtime-tested. GitHub inline PR comments (`ENABLE_GITHUB_INLINE_COMMENTS=true`, disabled by default) post only when `review.status == "ai"`, `validation_status == "source_verified"`, the line is an added PR diff line, and the PR head commit still matches `review.commit_sha`, with `find_inline_comment` reconciliation on retries.
+
+## Evaluation & Benchmarking (Phase 5A & Phase 5B)
+`backend/reviews/evaluation/` provides a controlled 10-case Python/Django evaluation fixture (`TC01`–`TC10`) and `python manage.py benchmark_gitbuddy` to compare Diff-only vs. Structural RAG reviews (`review_code()` + `retrieve_repository_context()`), measure retrieval quality and prompt character budgets, and benchmark incremental indexing across ~100 Python files in an isolated ephemeral database. Phase 5B adds identical-commit complete index reuse (skipping tree/blob fetches, cloning, and dependency rebuilds unless `force_rebuild=True`), level-by-level `bulk_create` for `RepositoryFile` and `CodeSymbol`, and precomputed symbol-name sets in `resolve_index_dependencies()`. Per-file PR review calls in `analyze_patches()` are retained until live Gemini evaluation (`GEMINI_API_KEY`) can verify quality trade-offs.
+
+## Centralized API Key Management & AI Usage Tracking (Phase 6A)
+All Gemini SDK requests (`review_code()`, `chat_about_issue()`, benchmarks) pass through `execute_gemini_generation()` in `gemini.py`, backed by `api_key_manager.py`:
+- **Multi-Credential Round Robin**: Loads `GEMINI_API_KEY` and `GEMINI_API_KEY_<N>` with optional labels and shared `quota_group`s, deduplicates identical secrets by SHA-256 fingerprint, and coordinates rotation across Django and Celery workers via Redis `INCR` (`gitbuddy:gemini:rr_counter`, with conservative local fallback when Redis is unavailable).
+- **Failure & Quota-Group Handling**: `401` marks the credential `invalid` (auto-recovering if its secret fingerprint changes); `429` cools down the entire `quota_group` (no quota-bypass rotation); `404` model unavailable and `504` timeout fail without rotation or duplicate generation; `500`/`503` use bounded retries (`GEMINI_MAX_ATTEMPTS`, default `2`). `MODEL_DEFAULT` is `gemini-3.5-flash` (`GEMINI_REVIEW_TIMEOUT_MS=45000`, `GEMINI_CHAT_TIMEOUT_MS=20000`).
+- **Usage Persistence**: Every SDK attempt writes a sanitized `AIUsageLog` row (`attempt_id`, `operation_id`, `request_type`, nullable provider-reported token counts, `latency_ms`, `status`, sanitized `error_code`), never storing raw credentials, prompts, source code, or responses. `ai_usage.py` provides workspace-isolated ORM aggregates for Phase 6B.

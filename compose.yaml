@@ -1,0 +1,72 @@
+x-django: &django
+  image: ${COMPOSE_PROJECT_NAME:-gitbuddy}-django:dev
+  restart: unless-stopped
+  env_file: ${GITBUDDY_ENV_FILE:-./backend/.env}
+  environment:
+    DB_ENGINE: postgres
+    DB_NAME: ${POSTGRES_DB:-gitbuddy}
+    DB_USER: ${POSTGRES_USER:-gitbuddy}
+    DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env}
+    DB_HOST: db
+    DB_PORT: "5432"
+    CELERY_BROKER_URL: redis://redis:6379/0
+  volumes:
+    - ./backend/config:/app/config:ro
+    - ./backend/reviews:/app/reviews:ro
+services:
+  db:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-gitbuddy}
+      POSTGRES_USER: ${POSTGRES_USER:-gitbuddy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  redis:
+    image: redis:7.4.5-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  backend:
+    <<: *django
+    build: ./backend
+    command: ["sh", "-c", "python manage.py migrate --noinput && exec python manage.py runserver 0.0.0.0:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+    ports: ["127.0.0.1:${BACKEND_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready/', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  worker:
+    <<: *django
+    pull_policy: never
+    command: ["celery", "-A", "config", "worker", "--beat", "--schedule=/tmp/gitbuddy-beat", "--loglevel=INFO", "--concurrency=2"]
+    stop_grace_period: 9m
+    depends_on:
+      backend: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api}
+      CHOKIDAR_USEPOLLING: "true"
+    volumes:
+      - ./frontend/src:/app/src:ro
+      - ./frontend/index.html:/app/index.html:ro
+      - ./frontend/vite.config.js:/app/vite.config.js:ro
+    ports: ["127.0.0.1:${FRONTEND_PORT:-5173}:5173"]
+    depends_on:
+      backend: {condition: service_healthy}
+volumes:
+  pgdata:

@@ -1,28 +1,13 @@
+import base64
 import os
 import re
-import ssl
+
 
 import requests
-import urllib3
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
-try:
-    import truststore
-    truststore.inject_into_ssl()
-except ImportError:
-    pass
 
 
-def _safe_github_request(method: str, url: str, **kwargs) -> requests.Response:
-    """
-    Executes a GitHub API request. If an SSLError occurs due to self-signed certs
-    injected by local proxy / antivirus, automatically retries once with verify=False.
-    """
-    try:
-        return requests.request(method, url, **kwargs)
-    except requests.exceptions.SSLError:
-        return requests.request(method, url, verify=False, **kwargs)
+def _safe_github_request(method, url, **kwargs):
+    return requests.request(method, url, allow_redirects=False, **kwargs)
 
 SKIP_EXTENSIONS = frozenset(
     {
@@ -77,17 +62,17 @@ MAX_PATCH_CHARS = 8_000
 MAX_LINE_LENGTH = 500
 
 
-def fetch_pr_files(pr_url: str, token: str | None = None) -> list[dict]:
+def fetch_pr_files(pr_url: str, token: str | None = None) -> tuple[list[dict], bool]:
     """
     Fetch reviewable file patches from a public or private GitHub pull request.
-    Returns a list of {"filename": str, "patch": str}.
+    Returns patches and whether GitHub or local limits restricted coverage.
     Raises ValueError with a user-readable message on expected errors.
     """
     match = re.fullmatch(
-        r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)/?",
+        r"https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)/?",
         pr_url.strip(),
     )
-    if not match:
+    if not match or match[2] in (".", ".."):
         raise ValueError(
             "Invalid GitHub PR URL. Expected: https://github.com/owner/repo/pull/123"
         )
@@ -97,7 +82,7 @@ def fetch_pr_files(pr_url: str, token: str | None = None) -> list[dict]:
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-    effective_token = (token or os.getenv("GITHUB_TOKEN", "")).strip()
+    effective_token = (token or "").strip()
     if effective_token:
         headers["Authorization"] = f"Bearer {effective_token}"
 
@@ -112,10 +97,12 @@ def fetch_pr_files(pr_url: str, token: str | None = None) -> list[dict]:
         )
         if resp.status_code == 404:
             raise ValueError("PR not found or repository is private.")
+        if resp.status_code == 403 and (resp.headers.get("X-RateLimit-Remaining") == "0" or "Retry-After" in resp.headers):
+            resp.raise_for_status()
         if resp.status_code == 403:
             raise ValueError(
                 "GitHub rate limit reached. "
-                "Add GITHUB_TOKEN to backend/.env to increase it."
+                "Sign in with GitHub or retry after the limit resets."
             )
         resp.raise_for_status()
         batch: list[dict] = resp.json()
@@ -123,6 +110,7 @@ def fetch_pr_files(pr_url: str, token: str | None = None) -> list[dict]:
         if len(batch) < 30:
             break
 
+    limited = bool(resp.links.get("next"))
     result: list[dict] = []
     for f in raw_files:
         if len(result) >= MAX_FILES:
@@ -131,7 +119,7 @@ def fetch_pr_files(pr_url: str, token: str | None = None) -> list[dict]:
         filename: str = f.get("filename", "")
         patch: str = f.get("patch") or ""
 
-        if not patch:
+        if not patch or len(filename) > 255:
             continue
 
         if os.path.basename(filename) in SKIP_FILENAMES:
@@ -140,16 +128,18 @@ def fetch_pr_files(pr_url: str, token: str | None = None) -> list[dict]:
         if any(filename.startswith(prefix) for prefix in SKIP_PREFIXES):
             continue
 
-        _, ext = os.path.splitext(filename)
-        if ext.lower() in SKIP_EXTENSIONS:
+        if filename.lower().endswith(tuple(SKIP_EXTENSIONS)):
             continue
 
         if any(len(line) > MAX_LINE_LENGTH for line in patch.splitlines()):
             continue
 
-        result.append({"filename": filename, "patch": patch[:MAX_PATCH_CHARS]})
+        if len(patch) > MAX_PATCH_CHARS:
+            limited = True
+            patch = patch[:MAX_PATCH_CHARS].rsplit("\n", 1)[0]
+        result.append({"filename": filename, "patch": patch})
 
-    return result
+    return result, limited or len(result) < len(raw_files)
 
 
 def post_pr_comment(
@@ -157,9 +147,9 @@ def post_pr_comment(
 ) -> dict:
     """
     Posts a review comment to the specified pull request.
-    Uses user's OAuth token if provided, otherwise falls back to GITHUB_TOKEN in backend/.env.
+    The caller supplies the credential authorized for this repository.
     """
-    effective_token = (token or os.getenv("GITHUB_TOKEN", "")).strip()
+    effective_token = (token or "").strip()
     if not effective_token:
         raise ValueError("GitHub token is required to post automated comments.")
 
@@ -190,7 +180,7 @@ def format_review_markdown(summary: str, issues: list[dict]) -> str:
     ]
 
     if not issues:
-        lines.append("🎉 **No critical bugs, security risks, or missing error handling found!**")
+        lines.append("No findings recorded for the reviewed input.")
         return "\n".join(lines)
 
     lines.append(f"### ⚠️ Identified Findings ({len(issues)}):")
@@ -225,3 +215,192 @@ def format_review_markdown(summary: str, issues: list[dict]) -> str:
     lines.append("*Automated review generated by [CodeReview AI](http://localhost:5173)*")
     return "\n".join(lines)
 
+
+def find_review_comment(repository, number, marker, token):
+    """Bounded read-only reconciliation after an uncertain POST."""
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    identity = _safe_github_request("GET", "https://api.github.com/user", headers=headers, timeout=10)
+    identity.raise_for_status()
+    author = identity.json()["id"]
+    url = f"https://api.github.com/repos/{repository}/issues/{number}/comments"
+    for page in range(1, 6):
+        response = _safe_github_request("GET", url, headers=headers, timeout=10,
+                                        params={"page": page, "per_page": 100})
+        response.raise_for_status()
+        for comment in response.json():
+            if comment["user"]["id"] == author and comment["body"].endswith(marker):
+                return comment["id"]
+        if not response.links.get("next"):
+            break
+    return None
+
+
+class GitHubTransientError(RuntimeError):
+    pass
+
+
+class GitHubAccessError(RuntimeError):
+    pass
+
+
+def _github_headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def _check_github_response(resp, context: str):
+    if resp.status_code in (401, 403, 404):
+        if resp.status_code == 403 and resp.headers.get("X-RateLimit-Remaining") == "0":
+            raise GitHubTransientError(f"GitHub rate limit exceeded during {context}.")
+        raise GitHubAccessError(f"GitHub {context} denied or not found ({resp.status_code}).")
+    if resp.status_code == 429 or resp.status_code >= 500:
+        raise GitHubTransientError(f"GitHub transient error ({resp.status_code}) during {context}.")
+    if resp.status_code != 200:
+        raise RuntimeError(f"GitHub {context} failed ({resp.status_code}).")
+
+
+def verify_repo_access(owner: str, repo: str, token: str) -> dict:
+    url = f"https://api.github.com/repos/{owner}/{repo}"
+    resp = _safe_github_request("GET", url, headers=_github_headers(token), timeout=15)
+    _check_github_response(resp, "repository lookup")
+    return resp.json()
+
+
+def resolve_branch_commit(owner: str, repo: str, branch: str, token: str) -> str:
+    url = f"https://api.github.com/repos/{owner}/{repo}/branches/{branch}"
+    resp = _safe_github_request("GET", url, headers=_github_headers(token), timeout=15)
+    _check_github_response(resp, "branch resolution")
+    sha = (resp.json().get("commit") or {}).get("sha")
+    if not sha:
+        raise RuntimeError("Missing commit SHA in branch response.")
+    return sha
+
+
+def fetch_repo_tree(owner: str, repo: str, commit_sha: str, token: str) -> tuple[list[dict], bool]:
+    url = f"https://api.github.com/repos/{owner}/{repo}/git/trees/{commit_sha}"
+    resp = _safe_github_request("GET", url, headers=_github_headers(token), params={"recursive": "1"}, timeout=20)
+    _check_github_response(resp, "tree retrieval")
+    data = resp.json()
+    return data.get("tree") or [], bool(data.get("truncated", False))
+
+
+def fetch_blob_content(owner: str, repo: str, blob_sha: str, token: str, max_bytes: int = 100_000) -> bytes:
+    url = f"https://api.github.com/repos/{owner}/{repo}/git/blobs/{blob_sha}"
+    resp = _safe_github_request("GET", url, headers=_github_headers(token), timeout=15)
+    _check_github_response(resp, "blob retrieval")
+    data = resp.json()
+    size = data.get("size") or 0
+    if size > max_bytes:
+        raise ValueError("Blob exceeds maximum file size.")
+    if data.get("encoding") != "base64" or not isinstance(data.get("content"), str):
+        raise ValueError("Unsupported blob encoding.")
+    return base64.b64decode(data["content"], validate=False)
+
+
+def fetch_pr_metadata(pr_url: str, token: str | None = None) -> dict:
+    """Fetch PR head commit SHA and fork information without altering fetch_pr_files contract."""
+    match = re.fullmatch(
+        r"https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)/?",
+        pr_url.strip(),
+    )
+    if not match or match[2] in (".", ".."):
+        return {}
+    owner, repo, number = match.group(1), match.group(2), match.group(3)
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    effective_token = (token or "").strip()
+    if effective_token:
+        headers["Authorization"] = f"Bearer {effective_token}"
+    try:
+        resp = _safe_github_request(
+            "GET",
+            f"https://api.github.com/repos/{owner}/{repo}/pulls/{number}",
+            headers=headers,
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return {}
+        data = resp.json()
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    head = data.get("head") or {}
+    base = data.get("base") or {}
+    head_repo = ((head.get("repo") or {}).get("full_name") or "").lower()
+    base_repo = ((base.get("repo") or {}).get("full_name") or f"{owner}/{repo}").lower()
+    return {
+        "head_sha": head.get("sha") or "",
+        "head_repo": head_repo,
+        "base_repo": base_repo,
+        "is_fork": bool(head_repo and head_repo != base_repo),
+    }
+
+
+def extract_changed_files_from_patches(files: list[dict]) -> list[dict]:
+    """Extract changed new-file line numbers from unified diff patches (skipping deleted '-' lines)."""
+    from .gemini import added_lines
+
+    changed = []
+    for item in files or []:
+        path = item.get("filename", "")
+        patch = item.get("patch") or ""
+        if not path:
+            continue
+        additions = sorted(added_lines(patch).keys())
+        status = (item.get("status") or "modified").lower()
+        if status == "removed":
+            changed.append({"path": path, "change_type": "deleted", "lines": []})
+        elif status == "added":
+            changed.append({"path": path, "change_type": "added", "lines": additions})
+        else:
+            changed.append({"path": path, "change_type": "modified", "lines": additions})
+    return changed
+
+
+def post_pr_inline_comment(
+    owner: str,
+    repo: str,
+    pr_number: int,
+    commit_sha: str,
+    path: str,
+    line: int,
+    body: str,
+    token: str,
+) -> dict:
+    """Post a single line-anchored inline PR review comment."""
+    url = f"https://api.github.com/repos/{owner}/{repo}/pulls/{pr_number}/comments"
+    headers = _github_headers(token)
+    payload = {
+        "commit_id": commit_sha,
+        "path": path,
+        "line": line,
+        "side": "RIGHT",
+        "body": body,
+    }
+    resp = _safe_github_request("POST", url, headers=headers, json=payload, timeout=15)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def find_inline_comment(repository: str, pr_number: int, marker: str, token: str) -> int | None:
+    """Bounded read-only reconciliation for inline PR review comments."""
+    headers = _github_headers(token)
+    identity = _safe_github_request("GET", "https://api.github.com/user", headers=headers, timeout=10)
+    identity.raise_for_status()
+    author = identity.json()["id"]
+    url = f"https://api.github.com/repos/{repository}/pulls/{pr_number}/comments"
+    for page in range(1, 4):
+        resp = _safe_github_request("GET", url, headers=headers, timeout=10, params={"page": page, "per_page": 100})
+        resp.raise_for_status()
+        for comment in resp.json():
+            if comment.get("user", {}).get("id") == author and marker in (comment.get("body") or ""):
+                return int(comment["id"])
+        if not resp.links.get("next"):
+            break
+    return None

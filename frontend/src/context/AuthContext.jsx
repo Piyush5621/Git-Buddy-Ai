@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   createOrganization,
   exchangeGitHubCode,
@@ -7,6 +7,7 @@ import {
   getActiveOrgId,
   getToken,
   loginDemo,
+  revokeToken,
   setActiveOrgId,
   setToken,
 } from "../api";
@@ -21,6 +22,31 @@ export function AuthProvider({ children }) {
   const [authError, setAuthError] = useState(null);
 
   useEffect(() => {
+    function clearSession() {
+      setToken(null);
+      setActiveOrgId(null);
+      setUser(null);
+      setActiveOrg(null);
+      setOrganizations([]);
+      setAuthError("Your session expired. Please sign in again.");
+    }
+    function reloadSharedSession(event) {
+      if (event.storageArea === localStorage && (!event.key || ["codereview_token", "codereview_org_id"].includes(event.key))) {
+        window.location.reload();
+      }
+    }
+    window.addEventListener("storage", reloadSharedSession);
+    window.addEventListener("session-expired", clearSession);
+    return () => {
+      window.removeEventListener("session-expired", clearSession);
+      window.removeEventListener("storage", reloadSharedSession);
+    };
+  }, []);
+
+  const initialized = useRef(false);
+  useEffect(() => {
+    if (initialized.current) return;
+    initialized.current = true;
     async function initAuth() {
       setLoading(true);
       setAuthError(null);
@@ -31,7 +57,7 @@ export function AuthProvider({ children }) {
       if (code) {
         window.history.replaceState({}, document.title, "/");
         try {
-          const authData = await exchangeGitHubCode(code);
+          const authData = await exchangeGitHubCode(code, urlParams.get("state"));
           setToken(authData.token);
           setUser(authData.user);
           setOrganizations(authData.organizations || []);
@@ -49,7 +75,14 @@ export function AuthProvider({ children }) {
       const existingToken = getToken();
       if (existingToken) {
         try {
-          const meData = await getCurrentUser();
+          let meData;
+          try {
+            meData = await getCurrentUser();
+          } catch (err) {
+            if (err.status !== 403 || !getActiveOrgId()) throw err;
+            setActiveOrgId(null);
+            meData = await getCurrentUser();
+          }
           if (meData.authenticated && meData.user) {
             setUser(meData.user);
             setOrganizations(meData.organizations || []);
@@ -66,8 +99,9 @@ export function AuthProvider({ children }) {
           } else {
             setToken(null);
           }
-        } catch {
-          setToken(null);
+        } catch (err) {
+          setAuthError(err.message);
+          if (err.status === 401) setToken(null);
         }
       }
 
@@ -112,7 +146,15 @@ export function AuthProvider({ children }) {
     }
   }
 
-  function handleLogout() {
+  async function handleLogout() {
+    try {
+      await revokeToken();
+    } catch (err) {
+      if (err.status !== 401) {
+        setAuthError(err.message);
+        return;
+      }
+    }
     setToken(null);
     setActiveOrgId(null);
     setUser(null);

@@ -41,19 +41,7 @@ def _build_ssl_context() -> ssl.SSLContext:
 _SSL_CTX = _build_ssl_context()
 
 def _https_open(req: urllib.request.Request, timeout: int = 15):
-    """urllib.request.urlopen wrapper that uses the system SSL context, with fallback for self-signed proxy certs."""
-    try:
-        handler = urllib.request.HTTPSHandler(context=_SSL_CTX)
-        opener  = urllib.request.build_opener(handler)
-        return opener.open(req, timeout=timeout)
-    except Exception as e:
-        err_msg = str(e)
-        if any(needle in err_msg for needle in ("CERTIFICATE_VERIFY_FAILED", "self-signed", "certificate verify failed")):
-            unverified_ctx = ssl._create_unverified_context()
-            handler = urllib.request.HTTPSHandler(context=unverified_ctx)
-            opener  = urllib.request.build_opener(handler)
-            return opener.open(req, timeout=timeout)
-        raise
+    return urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX)
 
 
 BASE_DIR   = Path(__file__).parent
@@ -161,10 +149,6 @@ ok(f"ngrok     : {ngrok_bin}")
 
 
 head("ngrok start ho raha hai...")
-subprocess.run(["taskkill", "/F", "/IM", "ngrok.exe"],
-               capture_output=True, text=True)
-time.sleep(1)
-
 ngrok_proc = subprocess.Popen(
     [ngrok_bin, "http", str(BACKEND_PORT)],
     stdout=subprocess.DEVNULL,
@@ -180,7 +164,7 @@ for attempt in range(6):
         with urllib.request.urlopen(NGROK_LOCAL_API, timeout=5) as r:
             data = json.loads(r.read())
         for t in data.get("tunnels", []):
-            if t.get("proto") == "https":
+            if t.get("proto") == "https" and t.get("config", {}).get("addr", "").endswith(f":{BACKEND_PORT}"):
                 public_url = t["public_url"].rstrip("/")
                 break
         if public_url:
@@ -208,13 +192,17 @@ def update_or_create_webhook(repo: str, hook_id: str, target_url: str, token: st
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent":           "GitBuddy-CodeReview-AI",
     }
+    if not env.get("GITHUB_WEBHOOK_SECRET") or not env.get("GITHUB_WEBHOOK_ORG_ID"):
+        info("Set GITHUB_WEBHOOK_SECRET and GITHUB_WEBHOOK_ORG_ID for startup webhook management.")
+        return
     hook_payload = {
         "config": {
             "url": target_url,
             "content_type": "json",
             "insecure_ssl": "0",
+            "secret": env["GITHUB_WEBHOOK_SECRET"],
         },
-        "events": ["pull_request", "push"],
+        "events": ["pull_request"],
         "active": True,
     }
 
@@ -234,8 +222,7 @@ def update_or_create_webhook(repo: str, hook_id: str, target_url: str, token: st
             return hook_id
         except urllib.error.HTTPError as e:
             if e.code != 404:
-                body = e.read().decode()
-                info(f"Webhook update note ({e.code}): {body[:100]}")
+                info(f"Webhook update note ({e.code})")
 
     info("Searching for existing webhooks on repository...")
     list_url = f"https://api.github.com/repos/{repo}/hooks?per_page=30"
@@ -246,7 +233,7 @@ def update_or_create_webhook(repo: str, hook_id: str, target_url: str, token: st
             existing_hooks = json.loads(r.read())
         for h in existing_hooks:
             u = h.get("config", {}).get("url", "")
-            if "/webhooks/github" in u:
+            if u == target_url:
                 found_hook_id = str(h.get("id"))
                 break
     except Exception as e:
@@ -291,8 +278,7 @@ def update_or_create_webhook(repo: str, hook_id: str, target_url: str, token: st
         save_env_key(ENV_FILE, "GITHUB_WEBHOOK_ID", new_hook_id)
         return new_hook_id
     except urllib.error.HTTPError as e:
-        body = e.read().decode()
-        err(f"Webhook creation skipped ({e.code}): {body[:150]}")
+        err(f"Webhook creation skipped ({e.code})")
         info("Don't worry! You can toggle webhooks directly from the Integrations tab.")
         return None
     except Exception as e:
@@ -348,14 +334,11 @@ procs = [django_proc, ngrok_proc, frontend_proc]
 def shutdown(sig=None, frame=None):
     print(c(YELLOW, "\n\n  🛑 Sab band kar rahe hain..."))
     for p in procs:
-        try:
-            p.terminate()
-        except Exception:
-            pass
-    subprocess.run(["taskkill", "/F", "/IM", "node.exe"],
-                   capture_output=True, text=True)
-    subprocess.run(["taskkill", "/F", "/IM", "ngrok.exe"],
-                   capture_output=True, text=True)
+        if p.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+            else:
+                p.terminate()
     print(c(GREEN, "  ✅  Sab band ho gaya. Bye! 👋"))
     sys.exit(0)
 

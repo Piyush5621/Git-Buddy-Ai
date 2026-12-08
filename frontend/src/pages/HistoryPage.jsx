@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { getReview, listReviews } from "../api";
+import { EmptyState, ErrorState, LoadingPanel, PageHeader, StatusBadge } from "../components/ui";
 
 function formatWhen(value) {
   const date = new Date(value);
@@ -20,6 +21,7 @@ export default function HistoryPage({ onOpen }) {
   const [openingId, setOpeningId] = useState(null);
   const [search, setSearch] = useState("");
   const [filterSource, setFilterSource] = useState("all");
+  const [filterProvenance, setFilterProvenance] = useState("all");
 
   useEffect(() => {
     let cancelled = false;
@@ -44,13 +46,12 @@ export default function HistoryPage({ onOpen }) {
     }
 
     load(true);
-    const timer = setInterval(() => {
-      load(false);
-    }, 4000);
+    const refresh = () => load(false);
+    window.addEventListener("focus", refresh);
 
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
     };
   }, []);
 
@@ -68,41 +69,43 @@ export default function HistoryPage({ onOpen }) {
 
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
-      if (filterSource !== "all" && item.source !== filterSource) {
-        return false;
-      }
+      if (filterSource !== "all" && item.source !== filterSource) return false;
+      if (filterProvenance !== "all" && (item.status || "unknown") !== filterProvenance) return false;
       if (!search.trim()) return true;
       const q = search.toLowerCase();
-      const inSummary = (item.summary || "").toLowerCase().includes(q);
-      const inPr = (item.pr_url || "").toLowerCase().includes(q);
-      const inLang = (item.language || "").toLowerCase().includes(q);
-      return inSummary || inPr || inLang;
+      return (
+        (item.summary || "").toLowerCase().includes(q) ||
+        (item.pr_url || "").toLowerCase().includes(q) ||
+        (item.language || "").toLowerCase().includes(q)
+      );
     });
-  }, [items, filterSource, search]);
+  }, [items, filterSource, filterProvenance, search]);
 
   const prCount = items.filter((i) => i.source === "pr").length;
   const codeCount = items.filter((i) => i.source === "code").length;
 
   return (
-    <section className="history-section" aria-label="Past Reviews">
-      <div className="history-header">
-        <div>
-          <h1 className="history-title">Audit Log & History</h1>
-          <p className="history-subtitle">Complete chronological record of all repository and code inspections.</p>
-        </div>
-      </div>
+    <section aria-label="Review History">
+      <PageHeader
+        title="Review History"
+        subtitle="Chronological workspace review log. Open any record to inspect its stored code, patches, and findings."
+      />
 
-      <div className="history-toolbar glass">
-        <div className="history-filter-tabs">
+      <div className="toolbar">
+        <div className="filter-tabs" role="tablist" aria-label="Filter by source">
           <button
             type="button"
+            role="tab"
+            aria-selected={filterSource === "all"}
             className={`filter-tab ${filterSource === "all" ? "is-active" : ""}`}
             onClick={() => setFilterSource("all")}
           >
-            All Audits ({items.length})
+            All ({items.length})
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={filterSource === "pr"}
             className={`filter-tab ${filterSource === "pr" ? "is-active" : ""}`}
             onClick={() => setFilterSource("pr")}
           >
@@ -110,94 +113,118 @@ export default function HistoryPage({ onOpen }) {
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={filterSource === "code"}
             className={`filter-tab ${filterSource === "code" ? "is-active" : ""}`}
             onClick={() => setFilterSource("code")}
           >
-            Code Snippets ({codeCount})
+            Snippets ({codeCount})
           </button>
         </div>
 
-        <div className="history-search-wrap">
-          <svg className="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="8" />
-            <line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <input
-            type="text"
-            className="history-search-input"
-            placeholder="Search by repository, finding, or keyword…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          {search && (
-            <button
-              type="button"
-              className="clear-search-btn"
-              onClick={() => setSearch("")}
-              aria-label="Clear search"
-            >
-              ✕
-            </button>
-          )}
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: "240px" }}>
+          <label htmlFor="history-provenance-filter" className="sr-only">
+            Filter by provenance
+          </label>
+          <select
+            id="history-provenance-filter"
+            className="select"
+            value={filterProvenance}
+            onChange={(e) => setFilterProvenance(e.target.value)}
+          >
+            <option value="all">All statuses</option>
+            <option value="ai">Gemini AI</option>
+            <option value="heuristic">Heuristic</option>
+            <option value="partial">Partial</option>
+            <option value="unknown">Legacy</option>
+          </select>
+
+          <div className="search-field">
+            <label htmlFor="history-search" className="sr-only">
+              Search reviews
+            </label>
+            <input
+              id="history-search"
+              type="text"
+              className="input"
+              placeholder="Search PR URL, language, or summary…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {search && (
+              <button
+                type="button"
+                className="search-clear-btn"
+                onClick={() => setSearch("")}
+                aria-label="Clear search"
+              >
+                ✕
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {status === "loading" && (
-        <div className="history-empty">
-          <p className="muted">Loading audit records…</p>
-        </div>
-      )}
+      {status === "loading" && <LoadingPanel message="Loading review history…" />}
 
-      {status === "error" && (
-        <div className="history-empty">
-          <p className="error-text">{error}</p>
-        </div>
-      )}
+      {status === "error" && <ErrorState title="Could not load history" message={error} />}
 
       {status === "ready" && filteredItems.length === 0 && (
-        <div className="history-empty glass">
-          <p className="muted">
-            {search || filterSource !== "all"
-              ? "No reviews match your search or filter."
-              : "No reviews recorded yet. Run a code or PR review to get started."}
-          </p>
+        <div className="history-empty">
+          <EmptyState
+            title="No reviews found"
+            description={
+              search || filterSource !== "all" || filterProvenance !== "all"
+                ? "No reviews match your current search or filter."
+                : "No reviews recorded in this workspace yet."
+            }
+          />
         </div>
       )}
 
-      <div className="history-list">
-        {filteredItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className="history-card glass"
-            onClick={() => openItem(item.id)}
-            disabled={openingId === item.id}
-          >
-            <div className="history-card-top">
-              <div className="history-badges">
-                <span className={`source-badge badge-${item.source === "pr" ? "pr" : "code"}`}>
-                  {item.source === "pr" ? "GitHub PR" : "Snippet"}
+      {status === "ready" && filteredItems.length > 0 && (
+        <div className="history-list">
+          {filteredItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="history-card"
+              onClick={() => openItem(item.id)}
+              disabled={openingId === item.id}
+            >
+              <div className="history-card-top">
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span className="badge">{item.source === "pr" ? "GitHub PR" : "Snippet"}</span>
+                  {item.language && <span className="badge">{item.language}</span>}
+                  <StatusBadge status={item.status} />
+                </div>
+                <span className="muted" style={{ fontSize: "0.75rem" }}>
+                  {formatWhen(item.created_at)}
                 </span>
-                {item.language && <span className="lang-pill">{item.language}</span>}
               </div>
-              <span className="history-time">{formatWhen(item.created_at)}</span>
-            </div>
 
-            {item.pr_url && <div className="history-pr-url">{item.pr_url}</div>}
+              {item.pr_url && (
+                <div style={{ fontFamily: "var(--font-mono)", fontSize: "0.75rem", color: "var(--accent)" }}>
+                  {item.pr_url}
+                </div>
+              )}
 
-            <p className="history-summary">{item.summary || "No critical issues detected."}</p>
+              <p style={{ fontSize: "0.8125rem", color: "var(--text-primary)" }}>
+                {item.summary || "Summary unavailable."}
+              </p>
 
-            <div className="history-card-footer">
-              <span className={`issue-tag ${item.issue_count > 0 ? "has-issues" : "clean"}`}>
-                {item.issue_count === 1 ? "1 issue" : `${item.issue_count} issues`}
-              </span>
-              <span className="history-open-action">
-                {openingId === item.id ? "Opening…" : "Inspect Full Report →"}
-              </span>
-            </div>
-          </button>
-        ))}
-      </div>
+              <div className="history-card-footer">
+                <span className={`badge ${item.issue_count > 0 ? "badge-warning" : "badge-success"}`}>
+                  {item.issue_count === 1 ? "1 finding" : `${item.issue_count} findings`}
+                </span>
+                <span className="muted" style={{ fontSize: "0.75rem" }}>
+                  {openingId === item.id ? "Opening…" : "Inspect Review →"}
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

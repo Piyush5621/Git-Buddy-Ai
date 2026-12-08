@@ -1,4 +1,4 @@
-const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
+const BASE_URL = import.meta.env?.VITE_API_URL || "http://localhost:8000/api";
 
 export function getToken() {
   return localStorage.getItem("codereview_token");
@@ -39,6 +39,7 @@ async function request(path, options = {}) {
 
   try {
     response = await fetch(`${BASE_URL}${path}`, {
+      credentials: "include",
       ...options,
       headers: {
         "Content-Type": "application/json",
@@ -58,8 +59,13 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
-    const message = data && data.error ? data.error : "Request failed.";
-    throw new Error(message);
+    const message = data?.error || data?.detail || "Request failed.";
+    if (response.status === 401 && token && token === getToken()) {
+      window.dispatchEvent(new Event("session-expired"));
+    }
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
@@ -97,6 +103,17 @@ export function sendFeedback(issueId, feedback) {
   });
 }
 
+export function updateIssueStatus(issueId, reviewStatus) {
+  return request(`/issues/${issueId}/status/`, {
+    method: "POST",
+    body: JSON.stringify({ review_status: reviewStatus }),
+  });
+}
+
+export function getReviewSource(reviewId, filePath) {
+  return request(`/reviews/${reviewId}/source/?file=${encodeURIComponent(filePath)}`);
+}
+
 export function chatWithIssueAI(issueId, question, history = []) {
   return request(`/issues/${issueId}/chat/`, {
     method: "POST",
@@ -119,10 +136,10 @@ export function getGitHubAuthUrl() {
   return request("/auth/github/url/");
 }
 
-export function exchangeGitHubCode(code) {
+export function exchangeGitHubCode(code, state) {
   return request("/auth/github/callback/", {
     method: "POST",
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code, state }),
   });
 }
 
@@ -133,12 +150,12 @@ export function loginDemo(username = "developer") {
   });
 }
 
-export function getCurrentUser() {
-  return request("/auth/me/");
+export function revokeToken() {
+  return request("/auth/logout/", { method: "POST" });
 }
 
-export function listOrganizations() {
-  return request("/organizations/");
+export function getCurrentUser() {
+  return request("/auth/me/");
 }
 
 export function createOrganization(name) {
@@ -146,4 +163,79 @@ export function createOrganization(name) {
     method: "POST",
     body: JSON.stringify({ name }),
   });
+}
+
+export function startRepositoryIndex(owner, repo) {
+  return request(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/index/`, {
+    method: "POST",
+  });
+}
+
+export function getRepositoryIndexStatus(owner, repo) {
+  return request(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/index/status/`);
+}
+
+export function getIndexingJob(jobId) {
+  return request(`/indexing-jobs/${encodeURIComponent(jobId)}/`);
+}
+
+export function listRepositoryFiles(owner, repo, params = {}) {
+  const qs = new URLSearchParams();
+  if (params.search) qs.set("search", params.search);
+  if (params.language) qs.set("language", params.language);
+  if (params.parse_status) qs.set("parse_status", params.parse_status);
+  if (params.limit != null) qs.set("limit", String(params.limit));
+  if (params.offset != null) qs.set("offset", String(params.offset));
+  const query = qs.toString();
+  return request(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/files/${query ? `?${query}` : ""}`
+  );
+}
+
+export function getRepositoryFileSymbols(owner, repo, fileId, depth = 1) {
+  return request(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/files/${fileId}/symbols/?depth=${depth}`
+  );
+}
+
+export function previewRepositoryContext(owner, repo, payload) {
+  return request(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/context/preview/`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function getAIUsage(params = {}) {
+  const qs = new URLSearchParams();
+  if (params.period) qs.set("period", params.period);
+  if (params.start) qs.set("start", params.start);
+  if (params.end) qs.set("end", params.end);
+  const query = qs.toString();
+  return request(`/ai/usage/${query ? `?${query}` : ""}`);
+}
+
+export function getAIUsageActivity(params = {}) {
+  const qs = new URLSearchParams();
+  if (params.period) qs.set("period", params.period);
+  if (params.start) qs.set("start", params.start);
+  if (params.end) qs.set("end", params.end);
+  if (params.request_type) qs.set("request_type", params.request_type);
+  if (params.status) qs.set("status", params.status);
+  if (params.model) qs.set("model", params.model);
+  if (params.limit != null) qs.set("limit", String(params.limit));
+  if (params.offset != null) qs.set("offset", String(params.offset));
+  const query = qs.toString();
+  return request(`/ai/usage/activity/${query ? `?${query}` : ""}`);
+}
+
+export function getAICredentials(params = {}) {
+  const qs = new URLSearchParams();
+  if (params.period) qs.set("period", params.period);
+  if (params.start) qs.set("start", params.start);
+  if (params.end) qs.set("end", params.end);
+  const query = qs.toString();
+  return request(`/ai/usage/credentials/${query ? `?${query}` : ""}`);
 }

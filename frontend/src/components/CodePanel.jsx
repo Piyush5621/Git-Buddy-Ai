@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import DiffViewer from "./DiffViewer";
 
 const LANGUAGES = ["Python", "JavaScript", "Java", "C++", "PHP", "Other"];
@@ -28,20 +28,54 @@ export default function CodePanel({
   onPrUrlChange,
   readOnly,
   reviewSource,
+  commitSha,
   patches,
   activeFile,
+  onFileChange,
   issues,
+  activeIssue,
   activeLine,
+  activeEndLine,
+  viewerMode = "diff",
+  onViewerModeChange,
+  sourceData,
+  sourceLoading,
+  activeEvidence,
+  onBackFromEvidence,
   loading,
   onSubmitCode,
   onSubmitPR,
   onNewReview,
+  onLoadSample,
 }) {
   const scrollRef = useRef(null);
   const lineRefs = useRef({});
-  const lines = (code || "").split("\n");
-  const longest = lines.reduce((max, line) => Math.max(max, line.length), 20);
+  const [copiedFix, setCopiedFix] = useState(false);
+
+  const displayLines = useMemo(() => {
+    if (readOnly && activeEvidence && activeEvidence.quoted_source) {
+      const start = activeEvidence.start_line || 1;
+      return activeEvidence.quoted_source.split("\n").map((text, idx) => ({
+        number: start + idx,
+        text,
+      }));
+    }
+    if (readOnly && reviewSource === "pr" && sourceData && sourceData.source) {
+      const start = sourceData.start_line || 1;
+      return sourceData.source.split("\n").map((text, idx) => ({
+        number: start + idx,
+        text,
+      }));
+    }
+    return (code || "").split("\n").map((text, idx) => ({
+      number: idx + 1,
+      text,
+    }));
+  }, [readOnly, activeEvidence, reviewSource, sourceData, code]);
+
+  const longest = displayLines.reduce((max, item) => Math.max(max, item.text.length), 20);
   const highlights = useMemo(() => severityByLine(issues), [issues]);
+  const endLine = activeEndLine && activeEndLine >= activeLine ? activeEndLine : activeLine;
 
   useEffect(() => {
     const row = lineRefs.current[activeLine];
@@ -51,89 +85,257 @@ export default function CodePanel({
       behavior: reduceMotion ? "auto" : "smooth",
       block: "center",
     });
-  }, [activeLine]);
+  }, [activeLine, activeEndLine, viewerMode, activeFile, activeEvidence]);
 
-  if (readOnly && reviewSource === "pr") {
-    const currentPatch = (patches && activeFile ? patches[activeFile] : null) ||
-      (patches && Object.values(patches)[0]) || "";
-    const currentFilename = activeFile || (patches ? Object.keys(patches)[0] : "Patch");
+  async function handleCopyFix(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedFix(true);
+      setTimeout(() => setCopiedFix(false), 1500);
+    } catch {
+    }
+  }
+
+  if (readOnly) {
+    const patchKeys = patches ? Object.keys(patches) : [];
+    const currentFilename =
+      (activeEvidence && activeEvidence.file) ||
+      activeFile ||
+      patchKeys[0] ||
+      (reviewSource === "code" ? language || "Snippet" : "File");
+    const currentPatch = (patches && patches[currentFilename]) || "";
+    const effectiveMode =
+      reviewSource === "code" && viewerMode === "diff" ? "source" : viewerMode;
 
     return (
-      <section className="panel glass code-panel" aria-label="Pull Request Diff">
-        <div className="panel-head">
-          <div className="head-title-wrap">
-            <span className="dot-group">
-              <span className="dot dot-red" />
-              <span className="dot dot-yellow" />
-              <span className="dot dot-green" />
-            </span>
-            <span className="head-title">Diff Inspector</span>
+      <section className="panel" aria-label="Code Viewer">
+        <div className="panel-head" style={{ flexWrap: "wrap", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexWrap: "wrap" }}>
+            <code style={{ fontWeight: 600, fontSize: "0.8125rem" }}>{currentFilename}</code>
+            {commitSha && <code className="badge">{commitSha.slice(0, 7)}</code>}
+            {activeEvidence && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={onBackFromEvidence}>
+                ← Back to primary finding
+              </button>
+            )}
           </div>
-          <button type="button" className="btn-secondary" onClick={onNewReview}>
-            New review
-          </button>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <div className="filter-tabs" role="tablist" aria-label="Code viewer mode">
+              {reviewSource === "pr" && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveMode === "diff"}
+                  className={`filter-tab ${effectiveMode === "diff" ? "is-active" : ""}`}
+                  onClick={() => onViewerModeChange && onViewerModeChange("diff")}
+                >
+                  Diff
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === "source"}
+                className={`filter-tab ${effectiveMode === "source" ? "is-active" : ""}`}
+                onClick={() => onViewerModeChange && onViewerModeChange("source")}
+              >
+                Source
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === "fix"}
+                className={`filter-tab ${effectiveMode === "fix" ? "is-active" : ""}`}
+                onClick={() => onViewerModeChange && onViewerModeChange("fix")}
+              >
+                Suggested Fix
+              </button>
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onNewReview}>
+              New Review
+            </button>
+          </div>
         </div>
-        <div className="code-scroll-container">
-          <DiffViewer
-            filename={currentFilename}
-            patch={currentPatch}
-            activeLine={activeLine}
-          />
-        </div>
+
+        {effectiveMode === "diff" && reviewSource === "pr" && (
+          <div className="code-scroll-container">
+            {currentPatch ? (
+              <DiffViewer
+                filename={currentFilename}
+                patch={currentPatch}
+                activeLine={activeLine}
+                activeEndLine={activeEndLine}
+                issues={issues}
+              />
+            ) : (
+              <div style={{ padding: "24px" }}>
+                <p className="muted">
+                  A PR patch is unavailable for this file. Switch to Source mode to inspect retrieved context if indexed.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {effectiveMode === "source" && (
+          <div className="code-scroll-container" ref={scrollRef}>
+            {activeEvidence && (
+              <div className="coverage-notice" style={{ margin: "10px 12px" }}>
+                Partial snippet ({activeEvidence.file}:{activeEvidence.start_line}–{activeEvidence.end_line}) · {activeEvidence.explanation || "Supporting evidence"}
+              </div>
+            )}
+            {!activeEvidence && reviewSource === "pr" && sourceData && (
+              <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)", fontSize: "0.75rem" }} className="muted">
+                {sourceData.complete
+                  ? `Complete reviewed source @ ${commitSha ? commitSha.slice(0, 7) : "commit"}`
+                  : "Partial source snippet from reviewed context"}
+              </div>
+            )}
+            {sourceLoading ? (
+              <div style={{ padding: "24px" }}>
+                <p className="muted">Loading commit-pinned source…</p>
+              </div>
+            ) : reviewSource === "pr" && !activeEvidence && (!sourceData || !sourceData.source) ? (
+              <div style={{ padding: "24px" }}>
+                <p className="muted">
+                  Complete source is unavailable for this file at the reviewed commit. Inspect the Diff tab or select a retrieved context snippet.
+                </p>
+              </div>
+            ) : (
+              <div className="code-block" style={{ minWidth: `${longest + 8}ch` }}>
+                {displayLines.map(({ number, text }) => {
+                  const severity = !activeEvidence ? highlights[number] : null;
+                  const inRange =
+                    activeLine && number >= activeLine && number <= endLine;
+                  const className = [
+                    "code-line",
+                    severity ? `sev-${severity}` : "",
+                    inRange ? "is-active" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
+                  return (
+                    <div
+                      key={number}
+                      className={className}
+                      ref={(node) => {
+                        if (number === activeLine) lineRefs.current[number] = node;
+                      }}
+                    >
+                      <span className="ln">{number}</span>
+                      <code className="code-text">{text || " "}</code>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {effectiveMode === "fix" && (
+          <div className="panel-body" style={{ display: "grid", gap: "12px", maxHeight: "70vh", overflowY: "auto" }}>
+            {!activeIssue ? (
+              <p className="muted">
+                Select a finding on the right to inspect its before-and-after code suggestion.
+              </p>
+            ) : (
+              <>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: "0.875rem" }}>{activeIssue.title || activeIssue.problem}</strong>
+                  <span className="badge badge-warning">Not runtime-tested</span>
+                </div>
+
+                {activeIssue.original_source && (
+                  <div>
+                    <span className="detail-label">Before (Validated Source)</span>
+                    <pre className="fix">{activeIssue.original_source}</pre>
+                  </div>
+                )}
+
+                <div>
+                  <div className="fix-header">
+                    <span className="detail-label" style={{ marginBottom: 0 }}>
+                      {activeIssue.proposed_replacement ? "After (Proposed Replacement)" : "Suggested Fix"}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => handleCopyFix(activeIssue.proposed_replacement || activeIssue.suggested_fix)}
+                    >
+                      {copiedFix ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  <pre className="fix">{activeIssue.proposed_replacement || activeIssue.suggested_fix}</pre>
+                </div>
+
+                {activeIssue.fix_explanation && (
+                  <div>
+                    <span className="detail-label">Fix Explanation</span>
+                    <p className="muted" style={{ fontSize: "0.8125rem" }}>{activeIssue.fix_explanation}</p>
+                  </div>
+                )}
+
+                {activeIssue.assumptions && (
+                  <div>
+                    <span className="detail-label">Assumptions &amp; Limitations</span>
+                    <p className="muted" style={{ fontSize: "0.8125rem" }}>{activeIssue.assumptions}</p>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </section>
     );
   }
 
+  const lines = (code || "").split("\n");
   return (
-    <section className="panel glass code-panel" aria-label="Code Input">
+    <section className="panel" aria-label="Code Input">
       <div className="panel-head">
-        {readOnly ? (
-          <div className="head-title-wrap">
-            <span className="dot-group">
-              <span className="dot dot-red" />
-              <span className="dot dot-yellow" />
-              <span className="dot dot-green" />
-            </span>
-            <span className="head-badge">{language || "Code"}</span>
-          </div>
-        ) : (
-          <div className="mode-toggle-group" role="tablist" aria-label="Input Mode">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "code"}
-              className={`mode-toggle-btn ${mode === "code" ? "is-active" : ""}`}
-              onClick={() => onModeChange("code")}
-              disabled={loading}
-            >
-              Paste code
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "pr"}
-              className={`mode-toggle-btn ${mode === "pr" ? "is-active" : ""}`}
-              onClick={() => onModeChange("pr")}
-              disabled={loading}
-            >
-              GitHub PR
-            </button>
-          </div>
-        )}
+        <div className="filter-tabs" role="tablist" aria-label="Review Input Mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "code"}
+            className={`filter-tab ${mode === "code" ? "is-active" : ""}`}
+            onClick={() => onModeChange("code")}
+            disabled={loading}
+          >
+            Direct Code
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "pr"}
+            className={`filter-tab ${mode === "pr" ? "is-active" : ""}`}
+            onClick={() => onModeChange("pr")}
+            disabled={loading}
+          >
+            GitHub PR
+          </button>
+        </div>
 
-        <div className="head-actions">
-          {readOnly ? (
-            <button type="button" className="btn-secondary" onClick={onNewReview}>
-              New review
-            </button>
-          ) : mode === "code" ? (
-            <div className="field-inline">
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          {mode === "code" && (
+            <>
+              {onLoadSample && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={onLoadSample}
+                  disabled={loading}
+                >
+                  Load Sample
+                </button>
+              )}
               <label htmlFor="language-select" className="sr-only">
                 Language
               </label>
               <select
                 id="language-select"
-                className="select-custom"
+                className="select"
                 value={language}
                 disabled={loading}
                 onChange={(e) => onLanguageChange(e.target.value)}
@@ -144,116 +346,86 @@ export default function CodePanel({
                   </option>
                 ))}
               </select>
-            </div>
-          ) : null}
+            </>
+          )}
         </div>
       </div>
 
-      {mode === "pr" && !readOnly ? (
+      {mode === "pr" ? (
         <div className="pr-input-container">
-          <div className="pr-box">
-            <div className="pr-icon-wrapper" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="18" cy="18" r="3" />
-                <circle cx="6" cy="6" r="3" />
-                <path d="M13 6h3a2 2 0 0 1 2 2v7" />
-                <line x1="6" y1="9" x2="6" y2="21" />
-              </svg>
-            </div>
-            <label htmlFor="pr-url-input" className="pr-label">
-              Pull Request URL
+          <form
+            className="pr-box"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSubmitPR();
+            }}
+          >
+            <label htmlFor="pr-url-input" style={{ fontWeight: 600, fontSize: "0.875rem" }}>
+              GitHub Pull Request URL
             </label>
             <input
               id="pr-url-input"
               type="url"
-              className="pr-url-input"
+              className="input"
               placeholder="https://github.com/owner/repo/pull/123"
               value={prUrl}
               disabled={loading}
               onChange={(e) => onPrUrlChange(e.target.value)}
             />
-            <p className="pr-note">Works with public repositories.</p>
-            <button
-              type="button"
-              className="btn-primary pr-submit-btn"
-              onClick={onSubmitPR}
-              disabled={loading || !prUrl.trim()}
-            >
-              {loading ? "Fetching & reviewing…" : "Review pull request"}
-            </button>
-          </div>
+            <p className="muted" style={{ fontSize: "0.75rem" }}>
+              Supports public repositories or private repositories accessible to your signed-in GitHub account.
+            </p>
+            <div>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={loading || !prUrl.trim()}
+              >
+                {loading ? "Reviewing Pull Request…" : "Review Pull Request"}
+              </button>
+            </div>
+          </form>
         </div>
       ) : (
         <>
           <div className="code-scroll-container" ref={scrollRef}>
-            {readOnly ? (
-              <div className="code-block" style={{ minWidth: `${longest + 8}ch` }}>
-                {lines.map((line, index) => {
-                  const number = index + 1;
-                  const severity = highlights[number];
-                  const active = activeLine === number;
-                  const className = [
-                    "code-line",
-                    severity ? `sev-${severity}` : "",
-                    active ? "is-active" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ");
-                  return (
-                    <div
-                      key={number}
-                      className={className}
-                      ref={(node) => {
-                        lineRefs.current[number] = node;
-                      }}
-                    >
-                      <span className="ln">{number}</span>
-                      <code className="code-text">{line || " "}</code>
-                    </div>
-                  );
-                })}
+            <div className="editor-grid" style={{ minWidth: `${longest + 8}ch` }}>
+              <div className="gutter" aria-hidden="true">
+                {lines.map((_, index) => (
+                  <span className="ln" key={index + 1}>
+                    {index + 1}
+                  </span>
+                ))}
               </div>
-            ) : (
-              <div className="editor-grid" style={{ minWidth: `${longest + 8}ch` }}>
-                <div className="gutter" aria-hidden="true">
-                  {lines.map((_, index) => (
-                    <span className="ln" key={index + 1}>
-                      {index + 1}
-                    </span>
-                  ))}
-                </div>
-                <label className="sr-only" htmlFor="code-input">
-                  Code to review
-                </label>
-                <textarea
-                  id="code-input"
-                  value={code}
-                  wrap="off"
-                  spellCheck={false}
-                  disabled={loading}
-                  placeholder="Paste your code here..."
-                  style={{ height: Math.max(lines.length, 18) * LINE_HEIGHT }}
-                  onChange={(e) => onCodeChange(e.target.value)}
-                />
-              </div>
-            )}
+              <label className="sr-only" htmlFor="code-input">
+                Code to review
+              </label>
+              <textarea
+                id="code-input"
+                value={code}
+                wrap="off"
+                spellCheck={false}
+                disabled={loading}
+                placeholder="Paste your code here..."
+                style={{ height: Math.max(lines.length, 18) * LINE_HEIGHT }}
+                onChange={(e) => onCodeChange(e.target.value)}
+              />
+            </div>
           </div>
 
-          {!readOnly && (
-            <div className="panel-footer">
-              <span className="code-char-count">
-                {code.length.toLocaleString()} / 15,000 characters
-              </span>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={onSubmitCode}
-                disabled={loading || !code.trim()}
-              >
-                {loading ? "Reviewing…" : "Review code"}
-              </button>
-            </div>
-          )}
+          <div className="panel-footer">
+            <span className="muted" style={{ fontSize: "0.75rem" }}>
+              {code.length.toLocaleString()} / 15,000 characters
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={onSubmitCode}
+              disabled={loading || !code.trim() || code.length > 15000}
+            >
+              {loading ? "Reviewing…" : "Review Code"}
+            </button>
+          </div>
         </>
       )}
     </section>

@@ -1,83 +1,47 @@
-from django.utils.text import slugify
+import hashlib
+from datetime import timedelta
+
+from django.utils import timezone
 from rest_framework import authentication, exceptions
 
-from .models import ApiToken, Organization, OrganizationMember
+from .models import ApiToken, OrganizationMember
+
+
+def active_tokens():
+    return ApiToken.objects.select_related("user").filter(
+        user__is_active=True, created_at__gt=timezone.now() - timedelta(days=30)
+    )
 
 
 class TokenAuth(authentication.BaseAuthentication):
-    """
-    Authenticates requests via 'Authorization: Bearer <TOKEN>'
-    """
+    def authenticate_header(self, request):
+        return "Bearer"
 
     def authenticate(self, request):
-        auth_header = request.headers.get("Authorization", "")
-        if not auth_header:
+        header = request.headers.get("Authorization")
+        if not header:
             return None
-
-        parts = auth_header.split()
+        parts = header.split()
         if len(parts) != 2 or parts[0].lower() not in ("bearer", "token"):
-            return None
-
-        token_key = parts[1]
-        try:
-            token = ApiToken.objects.select_related("user").get(key=token_key)
-        except ApiToken.DoesNotExist:
+            raise exceptions.AuthenticationFailed("Invalid authorization header.")
+        digest = hashlib.sha256(parts[1].encode()).hexdigest()
+        token = active_tokens().filter(key=digest).first()
+        if not token:
             raise exceptions.AuthenticationFailed("Invalid or expired session token.")
+        return token.user, token
 
-        return (token.user, token)
+
+def user_workspace(user, org_id=None):
+    memberships = OrganizationMember.objects.select_related("organization").filter(user=user)
+    if org_id is not None:
+        if not str(org_id).isascii() or not str(org_id).isdigit() or len(str(org_id)) > 18:
+            raise exceptions.PermissionDenied("Invalid workspace.")
+        memberships = memberships.filter(organization_id=org_id)
+    membership = memberships.first()
+    if not membership:
+        raise exceptions.PermissionDenied("Workspace membership required.")
+    return membership.organization
 
 
 def resolve_tenant(request):
-    """
-    Resolves the active Organization for the given request.
-    Priority:
-      1. 'X-Organization-Id' HTTP header
-      2. User's active/first organization membership
-      3. Fallback to default 'Personal Workspace' (for unauthenticated or initial dev state)
-    """
-    user = getattr(request, "user", None)
-    org_id_header = request.headers.get("X-Organization-Id") or request.query_params.get("org_id")
-
-    if user and user.is_authenticated:
-        if org_id_header:
-            try:
-                membership = OrganizationMember.objects.select_related("organization").get(
-                    user=user, organization_id=org_id_header
-                )
-                return membership.organization
-            except OrganizationMember.DoesNotExist:
-                pass
-
-        first_membership = (
-            OrganizationMember.objects.filter(user=user)
-            .select_related("organization")
-            .first()
-        )
-        if first_membership:
-            return first_membership.organization
-
-        org_name = f"{user.username}'s Team"
-        base_slug = slugify(user.username) or "team"
-        slug = base_slug
-        counter = 1
-        while Organization.objects.filter(slug=slug).exists():
-            slug = f"{base_slug}-{counter}"
-            counter += 1
-
-        org = Organization.objects.create(name=org_name, slug=slug)
-        OrganizationMember.objects.create(
-            organization=org, user=user, role=OrganizationMember.ROLE_OWNER
-        )
-        return org
-
-    if org_id_header:
-        org = Organization.objects.filter(id=org_id_header).first()
-        if org:
-            return org
-
-    default_org = Organization.objects.first()
-    if not default_org:
-        default_org = Organization.objects.create(
-            name="Personal Workspace", slug="personal-workspace"
-        )
-    return default_org
+    return user_workspace(request.user, request.headers.get("X-Organization-Id", request.query_params.get("org_id")))
