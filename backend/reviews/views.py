@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import logging
@@ -68,6 +69,7 @@ from .services.github import (
     GitHubTransientError,
     _safe_github_request,
     fetch_pr_files,
+    pr_snapshot,
     verify_repo_access,
 )
 
@@ -93,20 +95,24 @@ class GitHubAuthUrlView(PublicView):
     def get(self, request):
         client_id = os.getenv("GITHUB_CLIENT_ID", "").strip()
         redirect_uri = os.getenv("GITHUB_REDIRECT_URI", "http://localhost:5173/auth/callback")
-        scope = "read:user,user:email,repo"
+        scope = "read:user user:email repo"
 
-        if not client_id:
+        if not client_id or not os.getenv("GITHUB_CLIENT_SECRET", "").strip():
             return Response(
                 {
                     "url": None,
                     "client_id_configured": False,
-                    "message": "GITHUB_CLIENT_ID not configured in backend/.env",
+                    "message": "GitHub sign-in needs a configured OAuth client ID and secret.",
                 }
             )
 
         state = signing.dumps(secrets.token_urlsafe(32), salt="github-state")
         request.session["oauth_state"] = state
-        params = urlencode(dict(client_id=client_id, redirect_uri=redirect_uri, scope=scope, state=state))
+        verifier = secrets.token_urlsafe(48)
+        request.session["oauth_verifier"] = verifier
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        params = urlencode(dict(client_id=client_id, redirect_uri=redirect_uri, scope=scope, state=state,
+                                prompt="select_account", code_challenge=challenge, code_challenge_method="S256"))
         auth_url = f"https://github.com/login/oauth/authorize?{params}"
         return Response({"url": auth_url, "client_id_configured": True})
 
@@ -125,6 +131,9 @@ class GitHubOAuthCallbackView(PublicView):
             signing.loads(state, salt="github-state", max_age=600)
         except signing.BadSignature:
             return Response({"error": "OAuth request expired."}, status=400)
+        verifier = request.session.pop("oauth_verifier", None)
+        if not verifier:
+            return Response({"error": "Please restart GitHub sign-in."}, status=400)
         code = request.data.get("code")
         if not code:
             return Response({"error": "Missing code parameter."}, status=400)
@@ -146,6 +155,8 @@ class GitHubOAuthCallbackView(PublicView):
             "client_id": client_id,
             "client_secret": client_secret,
             "code": code,
+            "code_verifier": verifier,
+            "redirect_uri": os.getenv("GITHUB_REDIRECT_URI", "http://localhost:5173/auth/callback"),
         }
 
         try:
@@ -231,9 +242,16 @@ def login_response(request, user, display_name):
 
 
 class DemoLoginView(PublicView):
+    @staticmethod
+    def enabled():
+        return settings.DEBUG and os.getenv("ENABLE_DEMO_LOGIN", "").lower() == "true"
+
+    def get(self, request):
+        return Response({"enabled": self.enabled()})
+
     @transaction.atomic
     def post(self, request):
-        if not settings.DEBUG or os.getenv("ENABLE_DEMO_LOGIN", "").lower() != "true":
+        if not self.enabled():
             return Response({"error": "Demo login is disabled."}, status=403)
         name = request.data.get("username", "developer")
         if not isinstance(name, str) or not re.fullmatch(r"[\w-]{1,40}", name):
@@ -524,7 +542,14 @@ class GitHubWebhookView(APIView):
         action = data.get("action")
         logger.info("Webhook: pull_request action='%s'", action)
 
-        if action not in ("opened", "synchronize", "reopened"):
+        installation_id, _ = request.signing_installation
+        changes = data.get("changes")
+        pr = data.get("pull_request")
+        retargeted = (action == "edited" and isinstance(changes, dict) and "base" in changes
+                      and isinstance(pr, dict) and isinstance(pr.get("base"), dict)
+                      and RepositoryHook.objects.filter(pk=installation_id,
+                          required_review_branch=pr["base"].get("ref")).exclude(required_review_branch="").exists())
+        if action not in ("opened", "synchronize", "reopened") and not retargeted:
             return Response(
                 {"status": "ignored", "reason": f"Action '{action}' does not require review"},
                 status=200,
@@ -580,7 +605,10 @@ class GitHubWebhookView(APIView):
                 WebhookDelivery.objects.create(
                     delivery_id=delivery, payload_digest=digest, organization=tenant,
                     repository=repository, pull_number=pr_number, status="queued",
+                    merge_status="send_pending" if hook.required_review_branch and hook.required_review_branch == pr_snapshot(pr_data)["base_branch"] else "",
                     installation_pk=hook.pk if hook else None, installer_pk=user.pk if user else None,
+                    pr_metadata={**pr_snapshot(pr_data), "action": action, "repository_id": repo_data.get("id"),
+                                 "repository": repository, "number": pr_number, "url": pr_url},
                     available_at=timezone.now(),
                 )
                 transaction.on_commit(lambda: enqueue_delivery(delivery))
@@ -984,6 +1012,10 @@ class GitHubWebhookToggleView(ObjectBodyView):
                 hook.hook_id = int(response.json()["id"])
                 hook.installer = request.user
                 hook.save()
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code in (401, 403, 404):
+                return Response({"error": "Reconnect GitHub with repository webhook administration access."}, status=403)
+            return Response({"error": "GitHub could not update the installation."}, status=502)
         except (requests.RequestException, ValueError, KeyError):
             return Response({"error": "GitHub could not update the installation."}, status=502)
         return Response({"status": "enabled", "webhook_id": hook.hook_id, "webhook_url": destination})
@@ -1013,6 +1045,48 @@ def _get_authorized_repo(request, owner: str, repo: str) -> tuple[Organization, 
     if repository.is_private and not get_effective_github_token(request.user):
         raise PermissionDenied("GitHub authentication is required to access private repository indexes.")
     return tenant, repository
+
+
+class RepositoryPullRequestsView(APIView):
+    def get(self, request, owner, repo):
+        tenant = resolve_tenant(request)
+        name = _validate_repo_slug(owner, repo)
+        if not name:
+            raise ValidationError("Invalid repository.")
+        get_object_or_404(RepositoryHook, organization=tenant, repository=name, hook_id__isnull=False)
+        jobs = WebhookDelivery.objects.filter(organization=tenant, repository=name).select_related("review").annotate(
+            findings=Count("review__issues"),
+            high=Count("review__issues", filter=Q(review__issues__severity="high")),
+            medium=Count("review__issues", filter=Q(review__issues__severity="medium")),
+            low=Count("review__issues", filter=Q(review__issues__severity="low")),
+        ).order_by("-created_at")[:100]
+        deliveries = []
+        for job in jobs:
+            stage = job.stage if job.status == "running" else job.status
+            if job.status == "queued" and job.last_error == "waiting_for_index":
+                stage = "waiting_for_context"
+            deliveries.append({**job.pr_metadata, "number": job.pull_number, "stage": stage,
+                               "reason": job.last_error, "review_id": job.review_id,
+                               "review_status": job.review.status if job.review_id else None,
+                               "reviewed_at": job.review.created_at if job.review_id else None,
+                               "commit": job.review.commit_sha if job.review_id else "",
+                               "findings": job.findings, "high": job.high, "medium": job.medium, "low": job.low})
+        result = {"deliveries": deliveries}
+        if request.query_params.get("github") == "1":
+            token = get_effective_github_token(request.user)
+            if not token:
+                raise PermissionDenied("Reconnect GitHub to list pull requests.")
+            try:
+                response = _safe_github_request("GET", f"https://api.github.com/repos/{name}/pulls",
+                    headers={"Authorization": f"Bearer {token}"}, params={"state": "all", "per_page": 50,
+                    "sort": "updated", "direction": "desc"}, timeout=12)
+                response.raise_for_status()
+                result["pulls"] = [{**pr_snapshot(pr), "number": pr["number"],
+                                    "state": "merged" if pr.get("merged_at") else pr.get("state")}
+                                   for pr in response.json()]
+            except requests.RequestException:
+                result["github_error"] = "Could not read GitHub pull requests. Check repository access."
+        return Response(result)
 
 
 class RepositoryIndexStartView(ObjectBodyView):

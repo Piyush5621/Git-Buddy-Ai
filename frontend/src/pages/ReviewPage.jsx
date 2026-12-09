@@ -43,10 +43,12 @@ function groupFilesByDirectory(items) {
   return Array.from(dirs.entries());
 }
 
-export default function ReviewPage({ loadedReview, openCount }) {
+export default function ReviewPage({ loadedReview, openCount, sampleDraft = false }) {
   const [mode, setMode] = useState("code");
-  const [code, setCode] = useState("");
-  const [language, setLanguage] = useState("Python");
+  const [code, setCode] = useState(sampleDraft
+    ? "// Orders of $50 or more should ship free.\nfunction shippingFee(total) {\n  return total > 50 ? 0 : 5;\n}"
+    : "");
+  const [language, setLanguage] = useState(sampleDraft ? "JavaScript" : "Python");
   const [prUrl, setPrUrl] = useState("");
   const [review, setReview] = useState(null);
   const [patches, setPatches] = useState(null);
@@ -165,11 +167,12 @@ export default function ReviewPage({ loadedReview, openCount }) {
   const changedFiles = useMemo(() => {
     if (!review || review.source !== "pr") return [];
     const map = new Map();
+    Object.keys(review.context_metadata?.files || {}).forEach((name) => map.set(name, []));
     Object.keys(patches || {}).forEach((name) => map.set(name, []));
     issues.forEach((issue) => {
       const key = issue.file || "General";
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(issue);
+      if (!patches && !map.has(key)) map.set(key, []);
+      map.get(key)?.push(issue);
     });
     const q = fileSearch.trim().toLowerCase();
     return Array.from(map.entries())
@@ -177,6 +180,7 @@ export default function ReviewPage({ loadedReview, openCount }) {
       .map(([filename, fileIssues]) => ({
         filename,
         count: fileIssues.length,
+        details: review.context_metadata?.files?.[filename],
         hasPatch: Boolean(patches && patches[filename]),
       }));
   }, [review, patches, issues, fileSearch]);
@@ -252,6 +256,7 @@ export default function ReviewPage({ loadedReview, openCount }) {
   function handleSelectIssue(issue) {
     setActiveIssueId(issue.id);
     setActiveEvidence(null);
+    if (review?.source === "pr") setMobilePanel("code");
     if (issue.file) {
       setActiveFile(issue.file);
     }
@@ -464,7 +469,10 @@ export default function ReviewPage({ loadedReview, openCount }) {
         }
         subtitle={
           review.source === "pr"
-            ? "Synchronized three-panel review workspace."
+            ? [review.context_metadata?.pr?.title, review.context_metadata?.pr?.author && "@" + review.context_metadata.pr.author,
+               review.context_metadata?.pr?.head_branch && [review.context_metadata.pr.head_branch, review.context_metadata.pr.base_branch].join(" → "),
+               review.context_metadata?.pr?.trigger === "webhook" ? "Automatic GitHub webhook" : review.context_metadata?.pr?.trigger === "manual" ? "Manual" : "",
+               review.created_at && new Date(review.created_at).toLocaleString()].filter(Boolean).join(" · ")
             : "Submitted source snippet and findings."
         }
         actions={
@@ -484,6 +492,13 @@ export default function ReviewPage({ loadedReview, openCount }) {
         }
       />
 
+      {review.source === "pr" && <p>
+        {review.context_metadata?.pr?.changed_files ?? Object.keys(review.context_metadata?.files || patches || {}).length} changed files
+        {review.context_metadata?.pr?.additions != null && ` (+${review.context_metadata.pr.additions} / -${review.context_metadata.pr.deletions})`}
+        {" | "}{Object.keys(patches || {}).length} patches reviewed | {issues.length} findings
+        {" ("}{["high", "medium", "low"].map(s => issues.filter(i => i.severity === s).length + " " + s).join(", ")}{")"}
+        {" | "}{new Set((review.context_metadata?.context_references || []).map(r => r.file)).size} context files
+      </p>}
       {/* Mobile panel switcher */}
       <div className="mobile-panel-switcher" role="tablist" aria-label="Workspace Panels">
         <button
@@ -592,6 +607,7 @@ export default function ReviewPage({ loadedReview, openCount }) {
                                 <span className="file-nav-name">
                                   {dir === "." ? item.filename : item.filename.slice(dir.length + 1)}
                                 </span>
+                                {item.details?.status && <small>{item.details.status} +{item.details.additions} −{item.details.deletions}{item.details.truncated ? " (partial)" : ""} {item.details.omitted?.replaceAll("_", " ")}</small>}
                                 <span className={`badge ${item.count > 0 ? "badge-warning" : ""}`}>
                                   {item.count}
                                 </span>

@@ -18,7 +18,7 @@
 | CodeSymbol | Extracted Python `function`, `async_function`, `class`, `method`, `async_method` with `qualified_name`, line range, `parent` FK, and `signature` |
 | CodeDependency | Directed edge `(source_file, target_file, import_name)` within one `index_version`, plus `source_line` and unambiguous `symbol_references` |
 | IndexingJob | UUID-keyed durable indexing job with Celery lease, `attempts`, `available_at`, `publish_after`, and live progress counts |
-| WebhookDelivery | Delivery ID primary key, unique SHA-256 digest of the signed payload, status (`queued`, `running`, `completed`, `skipped`, `failed`, `needs_attention`, `legacy`), workspace/repository/PR routing, `installation_pk`, `installer_pk`, `review` OneToOne, `attempts`, `available_at`, `publish_after`, `lease` UUID, `comment_started`, `comment_id`, `last_error` and creation timestamp |
+| WebhookDelivery | Signed PR metadata snapshot, worker stage, delivery ID primary key, unique SHA-256 digest of the signed payload, status (`queued`, `running`, `completed`, `skipped`, `failed`, `needs_attention`, `legacy`), workspace/repository/PR routing, `installation_pk`, `installer_pk`, `review` OneToOne, `attempts`, `available_at`, `publish_after`, `lease` UUID, `comment_started`, `comment_id`, `last_error` and creation timestamp |
 
 Deleting a review cascades to its findings. Deleting a creator sets Review.created_by to null. Organization deletion cascades to its reviews, memberships and installations. GitHub assets are external and require separate cleanup.
 

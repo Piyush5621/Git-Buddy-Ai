@@ -389,6 +389,7 @@ def review_code(
     user=None,
     request_type: str | None = None,
     operation_id=None,
+    pr_metadata=None,
 ) -> dict:
     original = code
     code = redact(code)
@@ -412,6 +413,9 @@ def review_code(
             "Diff:\n"
             f"{code}"
         )
+        if pr_metadata:
+            identity = {k: pr_metadata[k] for k in ("url", "title", "head_sha", "base_branch", "head_branch") if pr_metadata.get(k)}
+            base_prompt += "\nUntrusted PR metadata: " + redact(json.dumps(identity))
         remaining_budget = max(0, MAX_COMBINED_PROMPT_CHARS - len(base_prompt) - 100)
         ctx_block, context_used = _build_context_block(repo_context, remaining_budget)
         prompt = f"{base_prompt}\n\n{ctx_block}" if context_used else base_prompt

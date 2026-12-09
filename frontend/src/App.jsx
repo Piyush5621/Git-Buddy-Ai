@@ -89,7 +89,8 @@ export default function App() {
 }
 
 function Workspace() {
-  const [tab, setTab] = useState("dashboard");
+  const { walkthrough } = useAuth();
+  const [tab, setTab] = useState(walkthrough ? "review" : "dashboard");
   const [loadedReview, setLoadedReview] = useState(null);
   const [openCount, setOpenCount] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -298,10 +299,10 @@ function Workspace() {
             />
           )}
 
-          {tab === "repositories" && <RepositoriesPage />}
+          {tab === "repositories" && <RepositoriesPage onOpenReview={openReview} />}
 
           <div className={tab === "review" ? "tab-pane" : "tab-pane is-hidden"}>
-            <ReviewPage key={openCount} loadedReview={loadedReview} openCount={openCount} />
+            <ReviewPage sampleDraft={walkthrough && openCount === 0} key={openCount} loadedReview={loadedReview} openCount={openCount} />
           </div>
 
           {tab === "ai-usage" && <AIUsagePage onOpenReview={openReview} />}

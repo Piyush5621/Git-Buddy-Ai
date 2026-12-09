@@ -162,6 +162,7 @@ class Issue(models.Model):
     )
 
 class RepositoryHook(models.Model):
+    required_review_branch = models.CharField(max_length=255, blank=True)
     repository = models.CharField(max_length=255, unique=True)
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     installer = models.ForeignKey(User, on_delete=models.CASCADE)
@@ -169,6 +170,9 @@ class RepositoryHook(models.Model):
 
 
 class WebhookDelivery(models.Model):
+    merge_status = models.CharField(max_length=16, blank=True, db_index=True)
+    pr_metadata = models.JSONField(default=dict, blank=True)
+    stage = models.CharField(max_length=32, blank=True)
     # Old receipts lack routing information and must never be replayed.
     status = models.CharField(max_length=20, default="legacy")
     organization = models.ForeignKey(Organization, null=True, on_delete=models.CASCADE)

@@ -5,6 +5,8 @@ import {
   getRepositoryIndexStatus,
   listRepositoryFiles,
   listUserRepos,
+  listRepositoryPulls,
+  getReview,
   previewRepositoryContext,
   startRepositoryIndex,
   toggleRepoWebhook,
@@ -39,7 +41,7 @@ function ParseStatusBadge({ status }) {
   return <span className={`badge ${meta.cls}`}>{meta.label}</span>;
 }
 
-export default function RepositoriesPage() {
+export default function RepositoriesPage({ onOpenReview }) {
   const { user, loginWithGitHub } = useAuth();
   const [repos, setRepos] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -49,6 +51,40 @@ export default function RepositoriesPage() {
   const [togglingId, setTogglingId] = useState(null);
   const [startingIndexId, setStartingIndexId] = useState(null);
   const [notice, setNotice] = useState("");
+
+  const [pullRepo, setPullRepo] = useState("");
+  const [pulls, setPulls] = useState([]);
+  const [deliveries, setDeliveries] = useState([]);
+  const [pullError, setPullError] = useState("");
+  const [pullLoading, setPullLoading] = useState(false);
+  useEffect(() => {
+    if (!pullRepo) return;
+    let active = true;
+    let timer;
+    let remaining = 60;
+    setPulls([]);
+    setDeliveries([]);
+    setPullError("");
+    setPullLoading(true);
+    async function refresh(initial) {
+      try {
+        const data = await listRepositoryPulls(pullRepo, initial);
+        if (!active) return;
+        if (initial) setPulls(data.pulls || []);
+        setDeliveries(data.deliveries);
+        if (data.github_error) setPullError(data.github_error);
+      } catch (err) {
+        if (active) setPullError(err.message);
+      } finally {
+        if (active) {
+          setPullLoading(false);
+          if (--remaining > 0) timer = setTimeout(() => refresh(false), 10000);
+        }
+      }
+    }
+    refresh(true);
+    return () => { active = false; clearTimeout(timer); };
+  }, [pullRepo]);
 
   // Selected repository index explorer state
   const [selectedRepo, setSelectedRepo] = useState(null);
@@ -486,6 +522,8 @@ export default function RepositoriesPage() {
                                   ? "Re-index"
                                   : "Index Repository"}
                               </button>
+                              {repo.webhook_active && <button type="button" className="btn btn-secondary btn-sm"
+                                onClick={() => setPullRepo(repo.full_name)}>Pull requests</button>}
                               {repo.indexing_status && repo.indexing_status !== "idle" && (
                                 <button
                                   type="button"
@@ -519,6 +557,31 @@ export default function RepositoriesPage() {
               </div>
             </section>
           )}
+
+          {pullRepo && <section className="card" aria-label="Repository pull requests">
+            <h2>Pull requests · {pullRepo}</h2>
+            {pullLoading && <p>Loading pull requests...</p>}
+            {pullError && <p role="alert">{pullError}</p>}
+            {!pullLoading && !pullError && !pulls.length && !deliveries.length && <p>No pull requests found.</p>}
+            {[...new Set([...deliveries.map(d => d.number), ...pulls.map(pr => pr.number)])].map(number => {
+              const revisions = deliveries.filter(d => d.number === number);
+              const pr = pulls.find(p => p.number === number) || revisions[0];
+              return <article className="panel-body" key={number}>
+                <a href={`https://github.com/${pullRepo}/pull/${number}`} target="_blank" rel="noreferrer">#{number} {pr.title} ↗</a>
+                <p>{[pr.state, pr.author && "@" + pr.author, pr.head_branch && pr.head_branch + " → " + pr.base_branch].filter(Boolean).join(" · ")}</p>
+                {!revisions.length && <p>No automatic review delivery recorded.</p>}
+                {revisions.map((d, index) => <div key={index}>
+                  <strong>{(d.stage || "running").replaceAll("_", " ")}</strong> {d.reason && d.reason !== "waiting_for_index" && " · " + d.reason}
+                  {d.review_id && <> · {d.review_status} · <code>{d.commit.slice(0, 7)}</code> · {new Date(d.reviewed_at).toLocaleString()} · {d.findings} findings ({d.high} high, {d.medium} medium, {d.low} low)
+                    {" "}<button className="btn btn-secondary btn-sm" onClick={async () => {
+                      try { onOpenReview(await getReview(d.review_id)); } catch (err) { setPullError(err.message); }
+                    }}>Inspect review</button></>}
+                  {d.reason === "comment_access_denied" && <p>Reconnect GitHub with permission to comment on this repository.</p>}
+                  {d.reason === "comment_unconfirmed" && <p>Check the PR conversation for the GitBuddy comment.</p>}
+                </div>)}
+              </article>;
+            })}
+          </section>}
 
           {selectedRepo && (
             <section className="card" aria-label="Repository Index Explorer">

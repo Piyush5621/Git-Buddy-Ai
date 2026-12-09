@@ -1,12 +1,13 @@
 """The database owns scheduling, leases and results. Broker messages carry only a receipt ID."""
 import logging
 import os
+import re
 import uuid
 from datetime import timedelta
 
 from celery import shared_task
 from django.db import DatabaseError, transaction
-from django.db.models import F, Q
+from django.db.models import Case, F, Q, Value, When
 from django.utils import timezone
 
 from .models import IndexingJob, Issue, OrganizationMember, Repository, RepositoryHook, RepositoryIndexVersion, WebhookDelivery
@@ -15,6 +16,8 @@ from .services.credentials import unseal
 from .services.evidence_validation import STATUS_SOURCE_VERIFIED
 from .services.gemini import added_lines
 from .services.github import (
+    CommentAccessDenied,
+    post_review_status,
     GitHubAccessError,
     fetch_pr_files,
     fetch_pr_metadata,
@@ -67,6 +70,10 @@ def dispatch_due():
             # A crash on either side of publication makes the row eligible again.
             process_delivery.apply_async(args=[key], retry=False)
 
+    dirty = WebhookDelivery.objects.filter(merge_status__in=("send_pending", "send_final"))
+    for key in dirty.order_by("created_at").values_list("pk", flat=True)[:100]:
+        publish_merge_status.delay(key)
+
     idx_candidates = due_indexing(now).filter(Q(publish_after__isnull=True) | Q(publish_after__lte=now))
     for job_id in idx_candidates.order_by("available_at").values_list("pk", flat=True)[:100]:
         if idx_candidates.filter(pk=job_id).update(publish_after=now + timedelta(seconds=45)):
@@ -99,8 +106,52 @@ def authorized_identity(job):
     raise InstallationUnavailable()
 
 
+def merge_result(job):
+    if job.status in ACTIVE:
+        return "pending", "GitBuddy is reviewing this commit"
+    review = job.review
+    if job.status != "completed" or not review or review.status != "ai" or review.commit_sha != job.pr_metadata.get("head_sha"):
+        return "error", "A complete AI review is required"
+    if review.issues.filter(severity="high").exists():
+        return "failure", "High-severity findings require a fix"
+    # The reviewer only accepts findings on additions. A deletion-only file is unassessed.
+    if not review.patches or any(not added_lines(patch) for patch in review.patches.values()):
+        return "error", "Changed lines could not be fully reviewed"
+    return "success", "Review complete with no high-severity findings"
+
+
+@shared_task
+def publish_merge_status(key):
+    # GitHub stores statuses per commit. Serialize publications for the installation
+    # and combine the latest delivery of each PR sharing this SHA.
+    with transaction.atomic():
+        job = WebhookDelivery.objects.get(pk=key)
+        hook = RepositoryHook.objects.select_for_update().filter(pk=job.installation_pk).first()
+        if not hook or not hook.required_review_branch or hook.required_review_branch != job.pr_metadata.get("base_branch"):
+            return
+        _, token = authorized_identity(job)
+        sha = job.pr_metadata.get("head_sha", "")
+        if not re.fullmatch(r"[a-f0-9]{40}", sha):
+            return
+        related = WebhookDelivery.objects.filter(installation_pk=hook.pk, organization_id=hook.organization_id,
+            repository=hook.repository, pr_metadata__base_branch=hook.required_review_branch,
+            pr_metadata__head_sha=sha).exclude(merge_status="")
+        dirty = list(related.select_for_update().filter(merge_status__in=("send_pending", "send_final"))
+                     .values_list("pk", flat=True))
+        if not dirty:
+            return
+        latest = {}
+        for delivery in related.select_related("review").order_by("-created_at", "-pk"):
+            latest.setdefault(delivery.pull_number, delivery)
+        rank = {"success": 0, "pending": 1, "error": 2, "failure": 3}
+        state, message = max((merge_result(d) for d in latest.values()), key=lambda result: rank[result[0]])
+        post_review_status(job.repository, sha, state, message, token)
+        related.filter(pk__in=dirty).update(merge_status="sent")
+
+
 def finish(owned, status, error="", **fields):
-    owned.update(status=status, available_at=None, lease=None, last_error=error, **fields)
+    owned.update(status=status, available_at=None, lease=None, last_error=error,
+                 merge_status=Case(When(merge_status="", then=Value("")), default=Value("send_final")), **fields)
 
 
 def retry_later(job, owned, error):
@@ -116,12 +167,20 @@ def execute(job, owned):
     user, token = authorized_identity(job)
     url = f"https://github.com/{job.repository}/pull/{job.pull_number}"
     if not job.review_id:
+        owned.update(stage="fetching_changes")
         files, limited = fetch_pr_files(url, token=token)
         if not files:
-            finish(owned, "skipped")
+            finish(owned, "skipped", "no_reviewable_patches")
             return
         meta = fetch_pr_metadata(url, token=token)
         head_sha = meta.get("head_sha", "")
+        expected = job.pr_metadata
+        for key in ("head_sha", "base_sha"):
+            if expected.get(key) and not meta.get(key):
+                raise RuntimeError("PR metadata unavailable")
+            if expected.get(key) and expected[key] != meta[key]:
+                finish(owned, "skipped", "revision_superseded")
+                return
         is_fork = bool(meta.get("is_fork", False))
         repo_context, idx, fallback_reason = resolve_pr_context(
             job.organization, job.repository, head_sha, files, is_fork=is_fork
@@ -158,30 +217,32 @@ def execute(job, owned):
                     repo_obj = None
 
             if repo_obj:
-                existing_idx_job = IndexingJob.objects.filter(
-                    repository=repo_obj,
-                    target_commit=head_sha,
-                    status__in=(IndexingJob.STATUS_QUEUED, IndexingJob.STATUS_RUNNING),
-                ).first()
-                if not existing_idx_job:
-                    failed_idx = IndexingJob.objects.filter(
+                with transaction.atomic():
+                    Repository.objects.select_for_update().get(pk=repo_obj.pk)
+                    existing_idx_job = IndexingJob.objects.filter(
                         repository=repo_obj,
                         target_commit=head_sha,
-                        status=IndexingJob.STATUS_FAILED,
-                    ).exists()
-                    if not failed_idx:
-                        existing_idx_job = IndexingJob.objects.create(
+                        status__in=(IndexingJob.STATUS_QUEUED, IndexingJob.STATUS_RUNNING),
+                    ).first()
+                    if not existing_idx_job:
+                        failed_idx = IndexingJob.objects.filter(
                             repository=repo_obj,
-                            organization=job.organization,
-                            requested_by=user,
                             target_commit=head_sha,
-                            is_branch_head=False,
-                            status=IndexingJob.STATUS_QUEUED,
-                            available_at=timezone.now(),
-                        )
-                        enqueue_indexing_job(existing_idx_job.id)
-                    else:
-                        fallback_reason = "index_failed"
+                            status=IndexingJob.STATUS_FAILED,
+                        ).exists()
+                        if not failed_idx:
+                            existing_idx_job = IndexingJob.objects.create(
+                                repository=repo_obj,
+                                organization=job.organization,
+                                requested_by=user,
+                                target_commit=head_sha,
+                                is_branch_head=False,
+                                status=IndexingJob.STATUS_QUEUED,
+                                available_at=timezone.now(),
+                            )
+                            transaction.on_commit(lambda job_id=existing_idx_job.id: enqueue_indexing_job(job_id))
+                        else:
+                            fallback_reason = "index_failed"
                 if existing_idx_job:
                     owned.update(
                         status="queued",
@@ -191,6 +252,15 @@ def execute(job, owned):
                         last_error="waiting_for_index",
                     )
                     return
+
+        if not repo_context and job.last_error == "waiting_for_index" and (
+            timezone.now() < job.created_at + timedelta(minutes=3)
+            and IndexingJob.objects.filter(organization=job.organization, repository__full_name=job.repository,
+                                           target_commit=head_sha, status__in=("queued", "running")).exists()
+        ):
+            owned.update(status="queued", available_at=timezone.now() + timedelta(seconds=10),
+                         publish_after=None, lease=None, attempts=F("attempts") - 1)
+            return
 
         if not repo_context and fallback_reason == "index_unavailable" and job.attempts > 1:
             if head_sha and IndexingJob.objects.filter(
@@ -209,6 +279,10 @@ def execute(job, owned):
             files,
             limited,
             defer_transient=job.attempts < MAX_ATTEMPTS,
+            set_stage=lambda stage: owned.update(stage=stage),
+            user=user,
+            operation_id=uuid.uuid5(uuid.NAMESPACE_URL, "gitbuddy:delivery:" + job.pk),
+            pr_metadata={**meta, **job.pr_metadata, "trigger": "webhook"},
             repo_context=repo_context,
             commit_sha=head_sha,
             index_version_id=idx.id if idx else None,
@@ -222,6 +296,7 @@ def execute(job, owned):
             owned.update(review=job.review)
 
     _, token = authorized_identity(job)
+    owned.update(stage="publishing_comment")
     marker = f"<!-- gitbuddy-delivery:{job.payload_digest} -->"
     if job.comment_started:
         found = find_review_comment(job.repository, job.pull_number, marker, token)
@@ -232,7 +307,7 @@ def execute(job, owned):
         return
 
     issues = IssueSerializer(job.review.issues.all(), many=True).data
-    body = format_review_markdown(job.review.summary, issues) + "\n\n" + marker
+    body = format_review_markdown(job.review.summary, issues, job.review)[:64000] + "\n\n" + marker
     # Commit intent before POST. After this point every recovery attempt is read-only on GitHub.
     if not owned.filter(comment_started=False).update(comment_started=True):
         return
@@ -336,6 +411,8 @@ def process_delivery(key):
         return
     try:
         execute(job, owned)
+    except CommentAccessDenied:
+        finish(owned, "needs_attention", "comment_access_denied")
     except DatabaseError:
         # Commit outcome may be unknown. The lease expires and the DB determines the next step.
         raise
@@ -358,6 +435,8 @@ def _fail_indexing_job(owned, job, error_msg: str):
         completed_at=now,
         error_message=error_msg[:255],
     )
+    if not job.is_branch_head:
+        return
     repo = job.repository
     fallback_status = repo.active_index.status if repo.active_index_id else Repository.STATUS_FAILED
     Repository.objects.filter(pk=repo.pk).update(indexing_status=fallback_status)

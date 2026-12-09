@@ -1719,6 +1719,82 @@ pre {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
+.issue-card.issue-status-addressed {
+  border-color: var(--success);
+  background: color-mix(in srgb, var(--success-soft) 38%, var(--surface));
+}
+
+.issue-card.issue-status-addressed .problem {
+  color: var(--success);
+}
+
+.issue-card.issue-status-dismissed {
+  border-style: dashed;
+  opacity: 0.72;
+}
+
+.issue-card.issue-status-dismissed .problem {
+  text-decoration: line-through;
+  text-decoration-color: var(--text-secondary);
+}
+
+.issue-card.issue-status-needs_discussion {
+  border-color: var(--warning);
+  background: color-mix(in srgb, var(--warning-soft) 28%, var(--surface));
+}
+
+.review-status-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.review-status-open {
+  background: var(--critical-soft);
+  border-color: transparent;
+  color: var(--critical);
+}
+
+.review-status-addressed {
+  background: var(--success-soft);
+  border-color: transparent;
+  color: var(--success);
+}
+
+.review-status-dismissed {
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+}
+
+.review-status-needs_discussion {
+  background: var(--warning-soft);
+  border-color: transparent;
+  color: var(--warning);
+}
+
+.issue-status-select.review-status-select-addressed {
+  border-color: var(--success);
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+.issue-status-select.review-status-select-dismissed {
+  color: var(--text-secondary);
+  background: var(--surface-elevated);
+}
+
+.issue-status-select.review-status-select-needs_discussion {
+  border-color: var(--warning);
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+
 .issue-meta {
   display: flex;
   align-items: center;

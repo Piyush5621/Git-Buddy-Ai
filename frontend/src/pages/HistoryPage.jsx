@@ -47,9 +47,11 @@ export default function HistoryPage({ onOpen }) {
 
     load(true);
     const refresh = () => load(false);
+    const timer = setInterval(() => { if (!document.hidden) refresh(); }, 15000);
     window.addEventListener("focus", refresh);
 
     return () => {
+      clearInterval(timer);
       cancelled = true;
       window.removeEventListener("focus", refresh);
     };
@@ -74,6 +76,7 @@ export default function HistoryPage({ onOpen }) {
       if (!search.trim()) return true;
       const q = search.toLowerCase();
       return (
+        (item.pr?.title || "").toLowerCase().includes(q) ||
         (item.summary || "").toLowerCase().includes(q) ||
         (item.pr_url || "").toLowerCase().includes(q) ||
         (item.language || "").toLowerCase().includes(q)
@@ -194,7 +197,7 @@ export default function HistoryPage({ onOpen }) {
             >
               <div className="history-card-top">
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                  <span className="badge">{item.source === "pr" ? "GitHub PR" : "Snippet"}</span>
+                  <span className="badge">{item.source === "pr" ? (item.pr?.trigger === "webhook" ? "Automatic PR" : item.pr?.trigger === "manual" ? "Manual PR" : "GitHub PR") : "Snippet"}</span>
                   {item.language && <span className="badge">{item.language}</span>}
                   <StatusBadge status={item.status} />
                 </div>
@@ -205,7 +208,7 @@ export default function HistoryPage({ onOpen }) {
 
               {item.pr_url && (
                 <div style={{ fontFamily: "var(--font-mono)", fontSize: "0.75rem", color: "var(--accent)" }}>
-                  {item.pr_url}
+                  {item.pr_url} {item.pr?.title}
                 </div>
               )}
 

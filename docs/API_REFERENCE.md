@@ -31,7 +31,8 @@ Paths below are relative to /api/. JSON write requests take an object. Authentic
 | GET ai/usage/ | Workspace member (`period=today\|7d\|30d\|custom` with `start`/`end` YYYY-MM-DD, max 90 days) | Logical operations, API attempts, token totals, latency, `by_date`, `by_request_type`, `by_model`, `cost_estimate` |
 | GET ai/usage/activity/ | Workspace member (`period`, `request_type`, `status`, `model`, `limit`, `offset`) | Paginated sanitized `AIUsageLog` activity items (no prompts, source, or raw errors) |
 | GET ai/usage/credentials/ | Platform administrator (`is_staff` / `is_superuser`) only | Read-only credential health metadata + per-key usage aggregates (no raw secrets or fingerprints) |
-| POST webhooks/github/ | Signed raw body and X-GitHub-Event. PR actions also require X-GitHub-Delivery | pong, ignored, skipped, duplicate, or review_id, review_status, issues_count and comment_posted |
+| GET repos/{owner}/{repo}/pulls/ | Workspace member with an installed repository hook | Latest 100 delivery revisions, processing stages, review IDs and publication outcomes. Optional github=1 also reads the 50 most recently updated PRs using the current user OAuth token |
+| POST webhooks/github/ | Signed raw body and X-GitHub-Event. PR actions also require X-GitHub-Delivery | 200 pong, ignored or duplicate. Accepted PR events return 202 with status and delivery_id |
 
 An issue includes id, file, line, end_line, symbol_name, title, severity, category, problem, why_it_matters, root_cause, potential_impact, original_source, proposed_replacement, suggested_fix, fix_explanation, assumptions, supporting_evidence, validation_status, validation_details, github_comment_id, github_comment_status, github_comment_error, confidence, feedback and review_status. Review lists omit source text and patch payloads. Older records expose unknown provenance and nullable patches. Chat roles are user and model.
 

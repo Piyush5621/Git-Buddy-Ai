@@ -5,6 +5,8 @@ import re
 
 import requests
 
+from .file_filter import evaluate_file_path
+
 
 def _safe_github_request(method, url, **kwargs):
     return requests.request(method, url, allow_redirects=False, **kwargs)
@@ -62,6 +64,13 @@ MAX_PATCH_CHARS = 8_000
 MAX_LINE_LENGTH = 500
 
 
+class PullRequestFiles(list):
+    """Selected review inputs and a bounded manifest of changed paths."""
+    def __init__(self):
+        super().__init__()
+        self.manifest = {}
+
+
 def fetch_pr_files(pr_url: str, token: str | None = None) -> tuple[list[dict], bool]:
     """
     Fetch reviewable file patches from a public or private GitHub pull request.
@@ -86,13 +95,15 @@ def fetch_pr_files(pr_url: str, token: str | None = None) -> tuple[list[dict], b
     if effective_token:
         headers["Authorization"] = f"Bearer {effective_token}"
 
-    raw_files: list[dict] = []
-    for page in (1, 2):
+    result = PullRequestFiles()
+    limited = False
+    total = 0
+    for page in range(1, 31):
         resp = _safe_github_request(
             "GET",
             f"https://api.github.com/repos/{owner}/{repo}/pulls/{number}/files",
             headers=headers,
-            params={"per_page": 30, "page": page},
+            params={"per_page": 100, "page": page},
             timeout=20,
         )
         if resp.status_code == 404:
@@ -101,45 +112,69 @@ def fetch_pr_files(pr_url: str, token: str | None = None) -> tuple[list[dict], b
             resp.raise_for_status()
         if resp.status_code == 403:
             raise ValueError(
-                "GitHub rate limit reached. "
-                "Sign in with GitHub or retry after the limit resets."
+                "GitHub denied access to this pull request. Reconnect GitHub with repository access."
             )
         resp.raise_for_status()
         batch: list[dict] = resp.json()
-        raw_files.extend(batch)
-        if len(batch) < 30:
-            break
+        total += len(batch)
+        for f in batch:
+            filename: str = f.get("filename", "")
+            patch: str = f.get("patch") or ""
 
-    limited = bool(resp.links.get("next"))
-    result: list[dict] = []
-    for f in raw_files:
+            if not filename or len(filename) > 255:
+                continue
+            details = {key: f[key] for key in ("status", "previous_filename", "additions", "deletions") if key in f}
+            result.manifest[filename] = {**details, "omitted": "excluded_file" if patch else "patch_unavailable"}
+            if len(result) >= MAX_FILES:
+                result.manifest[filename]["omitted"] = "file_limit"
+                continue
+            if not patch:
+                continue
+
+            if not evaluate_file_path(filename)["eligible"] or os.path.basename(filename) in SKIP_FILENAMES:
+                continue
+
+            if any(filename.startswith(prefix) for prefix in SKIP_PREFIXES):
+                continue
+
+            if filename.lower().endswith(tuple(SKIP_EXTENSIONS)):
+                continue
+
+            if any(len(line) > MAX_LINE_LENGTH for line in patch.splitlines()):
+                continue
+
+            if isinstance(details.get("additions"), int) and isinstance(details.get("deletions"), int):
+                lines = patch.splitlines()
+                if (sum(line.startswith("+") for line in lines) < details["additions"]
+                    or sum(line.startswith("-") for line in lines) < details["deletions"]):
+                    details["truncated"] = True
+                    limited = True
+            if len(patch) > MAX_PATCH_CHARS:
+                limited = True
+                details["truncated"] = True
+                patch = patch[:MAX_PATCH_CHARS].rsplit("\n", 1)[0]
+            result.manifest[filename] = details
+            result.append({"filename": filename, "patch": patch, **details})
+
+        if not resp.links.get("next"):
+            break
         if len(result) >= MAX_FILES:
-            break
-
-        filename: str = f.get("filename", "")
-        patch: str = f.get("patch") or ""
-
-        if not patch or len(filename) > 255:
-            continue
-
-        if os.path.basename(filename) in SKIP_FILENAMES:
-            continue
-
-        if any(filename.startswith(prefix) for prefix in SKIP_PREFIXES):
-            continue
-
-        if filename.lower().endswith(tuple(SKIP_EXTENSIONS)):
-            continue
-
-        if any(len(line) > MAX_LINE_LENGTH for line in patch.splitlines()):
-            continue
-
-        if len(patch) > MAX_PATCH_CHARS:
             limited = True
-            patch = patch[:MAX_PATCH_CHARS].rsplit("\n", 1)[0]
-        result.append({"filename": filename, "patch": patch})
+            break
+    return result, limited or bool(resp.links.get("next")) or len(result) < total
 
-    return result, limited or len(result) < len(raw_files)
+
+class CommentAccessDenied(ValueError):
+    pass
+
+
+def post_review_status(repository, sha, state, description, token):
+    response = _safe_github_request(
+        "POST", f"https://api.github.com/repos/{repository}/statuses/{sha}",
+        headers=_github_headers(token), timeout=10,
+        json={"context": "GitBuddy Review", "state": state, "description": description},
+    )
+    response.raise_for_status()
 
 
 def post_pr_comment(
@@ -161,24 +196,33 @@ def post_pr_comment(
     }
     resp = _safe_github_request("POST", url, headers=headers, json={"body": comment_markdown}, timeout=20)
     if resp.status_code == 404:
-        raise ValueError("PR not found or token has insufficient repository access.")
-    if resp.status_code == 403:
-        raise ValueError("GitHub token lacks write permissions to post comments (requires 'repo' scope).")
+        raise CommentAccessDenied("PR unavailable to installation.")
+    if resp.status_code in (401, 403) and resp.headers.get("X-RateLimit-Remaining") != "0" and "Retry-After" not in resp.headers:
+        raise CommentAccessDenied("Reconnect GitHub with permission to comment on this repository.")
     resp.raise_for_status()
     return resp.json()
 
 
-def format_review_markdown(summary: str, issues: list[dict]) -> str:
+def format_review_markdown(summary: str, issues: list[dict], review=None) -> str:
     """
     Formats the AI review results into clean GitHub Flavored Markdown.
     """
     lines = [
-        "## 🤖 CodeReview AI Report",
+        "## GitBuddy AI review",
         "",
         f"**Summary:** {summary}",
         "",
     ]
 
+    if review:
+        from collections import Counter
+        counts = Counter(issue.get("severity", "unknown") for issue in issues)
+        lines.extend([
+            f"Reviewed commit `{review.commit_sha or 'unavailable'}` · {review.status} · {review.context_mode}",
+            f"{len(review.patches or {})} files reviewed · {len(issues)} findings"
+            + (" · " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())) if counts else ""),
+            "",
+        ])
     if not issues:
         lines.append("No findings recorded for the reviewed input.")
         return "\n".join(lines)
@@ -201,6 +245,9 @@ def format_review_markdown(summary: str, issues: list[dict]) -> str:
         lines.append(f"> **Why it matters:** {issue.get('why_it_matters', '')}")
         lines.append("")
 
+        for evidence in issue.get("supporting_evidence") or []:
+            if evidence.get("dependency_supported") and evidence.get("validation_status") == "verified":
+                lines.append(f"Supporting dependency: `{evidence['file']}` (lines {evidence['start_line']}-{evidence['end_line']})")
         suggested_fix = issue.get("suggested_fix", "").strip()
         if suggested_fix:
             lines.append("<details><summary><b>Suggested Fix</b></summary>")
@@ -212,7 +259,7 @@ def format_review_markdown(summary: str, issues: list[dict]) -> str:
             lines.append("")
 
     lines.append("---")
-    lines.append("*Automated review generated by [CodeReview AI](http://localhost:5173)*")
+    lines.append("*Generated by GitBuddy AI*")
     return "\n".join(lines)
 
 
@@ -300,6 +347,21 @@ def fetch_blob_content(owner: str, repo: str, blob_sha: str, token: str, max_byt
     return base64.b64decode(data["content"], validate=False)
 
 
+def pr_snapshot(pr):
+    """Whitelist descriptive fields from a GitHub PR object."""
+    def field(obj, key, limit=255):
+        value = obj.get(key) if isinstance(obj, dict) else None
+        return value[:limit] if isinstance(value, str) else ""
+
+    return {
+        "title": field(pr, "title"), "author": field(pr.get("user"), "login"),
+        "base_branch": field(pr.get("base"), "ref"), "head_branch": field(pr.get("head"), "ref"),
+        "base_sha": field(pr.get("base"), "sha", 64), "head_sha": field(pr.get("head"), "sha", 64),
+        "state": "merged" if pr.get("merged") else field(pr, "state", 16),
+        "event_timestamp": field(pr, "updated_at", 40),
+    }
+
+
 def fetch_pr_metadata(pr_url: str, token: str | None = None) -> dict:
     """Fetch PR head commit SHA and fork information without altering fetch_pr_files contract."""
     match = re.fullmatch(
@@ -335,7 +397,8 @@ def fetch_pr_metadata(pr_url: str, token: str | None = None) -> dict:
     head_repo = ((head.get("repo") or {}).get("full_name") or "").lower()
     base_repo = ((base.get("repo") or {}).get("full_name") or f"{owner}/{repo}").lower()
     return {
-        "head_sha": head.get("sha") or "",
+        **pr_snapshot(data),
+        "changed_files": data.get("changed_files"), "additions": data.get("additions"), "deletions": data.get("deletions"),
         "head_repo": head_repo,
         "base_repo": base_repo,
         "is_fork": bool(head_repo and head_repo != base_repo),

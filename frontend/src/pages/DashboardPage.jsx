@@ -54,8 +54,10 @@ export default function DashboardPage({ onOpenReview, onNavigateToReview, onNavi
     const onFocus = () => {
       if (active) loadStats(false);
     };
+    const timer = setInterval(() => { if (!document.hidden) onFocus(); }, 15000);
     window.addEventListener("focus", onFocus);
     return () => {
+      clearInterval(timer);
       active = false;
       window.removeEventListener("focus", onFocus);
     };
@@ -286,12 +288,12 @@ export default function DashboardPage({ onOpenReview, onNavigateToReview, onNavi
                 {recent_reviews.map((rev) => (
                   <tr key={rev.id}>
                     <td>
-                      <span className="badge">{rev.source === "pr" ? "GitHub PR" : "Snippet"}</span>
+                      <span className="badge">{rev.source === "pr" ? (rev.pr?.trigger === "webhook" ? "Automatic PR" : rev.pr?.trigger === "manual" ? "Manual PR" : "GitHub PR") : "Snippet"}</span>
                     </td>
                     <td>
                       {rev.pr_url ? (
                         <a href={rev.pr_url} target="_blank" rel="noopener noreferrer">
-                          {rev.pr_url.replace("https://github.com/", "")}
+                          {rev.pr_url.replace("https://github.com/", "")} {rev.pr?.title}
                         </a>
                       ) : (
                         <span>{rev.language || "Code"}</span>

@@ -121,6 +121,7 @@ class ReviewSerializer(serializers.ModelSerializer):
 
 
 class ReviewListSerializer(serializers.ModelSerializer):
+    pr = serializers.JSONField(source="context_metadata.pr", read_only=True, default=dict)
     issue_count = serializers.IntegerField(read_only=True)
     organization_name = serializers.CharField(
         source="organization.name", read_only=True, default=""
@@ -141,6 +142,7 @@ class ReviewListSerializer(serializers.ModelSerializer):
             "commit_sha",
             "created_at",
             "issue_count",
+            "pr",
         ]
 
 

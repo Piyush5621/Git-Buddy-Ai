@@ -1,231 +1,92 @@
 import { useState } from "react";
-import { BrandLogo, SeverityBadge, ThemeToggle } from "../components/ui";
+import { BrandLogo, ThemeToggle } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import "./landing.css";
 
-const WORKFLOW_STEPS = [
-  {
-    num: "01",
-    title: "Connect repository",
-    desc: "Sign in with GitHub and enable webhooks on selected repositories in your workspace.",
-  },
-  {
-    num: "02",
-    title: "Review changes",
-    desc: "Submit a code snippet, inspect a public PR URL, or trigger reviews automatically on pull requests.",
-  },
-  {
-    num: "03",
-    title: "Understand findings",
-    desc: "Inspect line-mapped findings with severity, rationale, suggested fixes, and contextual AI chat.",
-  },
-  {
-    num: "04",
-    title: "Improve code",
-    desc: "Review suggested changes, rate finding helpfulness, and keep a workspace-scoped audit trail.",
-  },
+const cases = [
+  { subtotal: 49, expected: 5 },
+  { subtotal: 50, expected: 0 },
+  { subtotal: 51, expected: 0 },
 ];
 
-const FEATURES = [
-  {
-    title: "Direct code & PR diff inspection",
-    desc: "Analyze pasted snippets or bounded GitHub pull request patches with line-level finding highlights.",
-  },
-  {
-    title: "Workspace-isolated history",
-    desc: "Every review, finding, and repository binding is scoped to an authenticated organization membership.",
-  },
-  {
-    title: "Asynchronous GitHub webhooks",
-    desc: "Signed webhook deliveries are queued in PostgreSQL and processed by Celery workers without blocking.",
-  },
-  {
-    title: "Contextual issue discussion",
-    desc: "Ask follow-up questions about any finding to clarify root causes, edge cases, or test strategies.",
-  },
+// Both the displayed source and the executable checks use this rule.
+const rules = [
+  { operator: ">", qualifies: amount => amount > 50 },
+  { operator: ">=", qualifies: amount => amount >= 50 },
+];
+
+function SampleReview() {
+  const [stage, setStage] = useState("ready");
+  const checked = stage !== "ready";
+  const fixed = stage === "verified";
+  const rule = rules[fixed ? 1 : 0];
+  const results = cases.map(test => ({ ...test, actual: rule.qualifies(test.subtotal) ? 0 : 5 }));
+  const failures = results.filter(test => test.actual !== test.expected);
+  const nextStage = () => setStage(fixed ? "ready" : checked ? "verified" : "reviewed");
+
+  return (
+    <section className="sample-surround" id="demo" aria-label="Interactive sample review">
+      <div className="sample-window">
+        <div className="sample-toolbar"><span className="window-lights" aria-hidden="true"><i /><i /><i /></span><span>gitbuddy / review</span><span aria-hidden="true">&#8943;</span></div>
+        <div className="sample-project"><span className="sample-branch" aria-hidden="true">&#9095;</span><div><small>Sample pull request #24</small><h2>Free shipping at $50</h2></div></div>
+        <div className="sample-file">checkout / shipping.js</div>
+        <div className="sample-code" aria-label="Sample JavaScript source">
+          <div><i>1</i><code><b>function</b> shippingFee(total) {"{"}</code></div>
+          <div key={rule.operator} className={fixed ? "line-fixed" : "line-changed"}><i>2</i><code>  <b>return</b> total {rule.operator} <em>50</em> ? <em>0</em> : <em>5</em>;</code></div>
+          <div><i>3</i><code>{"}"}</code></div>
+        </div>
+        <div className="sample-report" aria-live="polite">
+          <strong>{!checked ? "Check the shipping rule" : fixed ? "All three checks pass" : "One boundary check failed"}</strong>
+          <p>{!checked ? "Orders of $50 or more should ship free. Test the change against three order totals." : fixed ? "Including the boundary gives a $50 order free shipping and preserves the other two results." : "A $50 order is charged $5. Include equality in the comparison on line 2."}</p>
+          {checked && <ul className="sample-cases">{results.map(({subtotal, actual, expected}) =>
+            <li key={subtotal} className={actual === expected ? "pass" : "fail"}>{actual === expected ? "Pass" : "Fail"} &middot; ${subtotal} order</li>
+          )}</ul>}
+        </div>
+        <div className="sample-bottom"><small>Interactive example</small><button className="sample-run" onClick={nextStage}>{fixed ? "Replay demo" : failures.length && checked ? "Try the fix" : "Run sample checks"} <span aria-hidden="true">&rarr;</span></button></div>
+      </div>
+    </section>
+  );
+}
+
+const workflow = [
+  ["Connect", "Choose a GitHub repository", "Open your workspace, select a repository and enable pull request reviews."],
+  ["Inspect", "Follow the evidence", "Read each finding beside the changed line, inspect its source and ask a follow-up question."],
+  ["Resolve", "Track the decision", "Review the suggested fix, update the finding status and revisit the report in workspace history."],
 ];
 
 export default function LandingPage() {
-  const { loginWithGitHub, loginWithDemo, authError } = useAuth();
-  const [previewTab, setPreviewTab] = useState("diff");
-
+  const { loginWithGitHub, openWalkthrough, openingGitHub, authError } = useAuth();
+  const githubLabel = openingGitHub ? "Opening GitHub\u2026" : "Continue with GitHub";
   return (
-    <div className="landing-root">
+    <div className="landing-root welcome-page" id="top">
       <header className="landing-header">
-        <nav className="landing-nav" aria-label="Landing Navigation">
-          <div className="landing-brand">
-            <BrandLogo size={20} />
-            <span>GitBuddy AI</span>
-          </div>
-
-          <div className="landing-links">
-            <a href="#preview">Preview</a>
-            <a href="#workflow">Workflow</a>
-            <a href="#features">Capabilities</a>
-          </div>
-
-          <div className="landing-actions">
-            <ThemeToggle />
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm btn-demo-pill"
-              onClick={() => loginWithDemo("developer")}
-            >
-              Demo Login
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={loginWithGitHub}
-            >
-              Sign in with GitHub
-            </button>
-          </div>
+        <nav className="landing-nav" aria-label="Main navigation">
+          <a className="landing-brand" href="#top"><BrandLogo size={25} />GitBuddy AI</a>
+          <div className="landing-links"><a href="#demo">Interactive demo</a><a href="#workflow">Workflow</a></div>
+          <div className="landing-actions"><ThemeToggle /><a className="nav-signin" href="#signin">Sign in <span aria-hidden="true">&nearr;</span></a></div>
         </nav>
       </header>
-
-      <main className="landing-container">
-        <section className="landing-hero">
-          <span className="badge badge-accent" style={{ width: "fit-content" }}>
-            Django + React + Gemini + Celery
-          </span>
-          <h1 className="landing-hero-title">
-            Understand your code. Review with confidence.
-          </h1>
-          <p className="landing-hero-desc">
-            AI-assisted code reviews that help developers identify bugs, security issues and
-            potential failures before merging changes.
-          </p>
-
-          <div className="landing-cta-row">
-            <button type="button" className="btn btn-primary btn-lg" onClick={loginWithGitHub}>
-              Continue with GitHub
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-lg"
-              onClick={() => loginWithDemo("developer")}
-            >
-              Open Demo Workspace
-            </button>
-          </div>
-
-          {authError && (
-            <div className="landing-error-notice" role="alert">
-              {authError}
+      <main className="welcome-main">
+        <div className="welcome-grid">
+          <section className="welcome-copy" id="signin">
+            <div className="welcome-kicker"><span aria-hidden="true" /> AI code review</div>
+            <h1 className="landing-hero-title">Review the diff.<br /><em>See the evidence.</em></h1>
+            <p className="welcome-intro">Bring a pull request to GitBuddy. Trace each finding to the code, explore a suggested fix, and decide what ships.</p>
+            <div className="welcome-login">
+              <button className="welcome-primary" onClick={loginWithGitHub} disabled={openingGitHub}>{githubLabel} <span aria-hidden="true">&nearr;</span></button>
+              <a className="welcome-secondary" href="#demo">Try the demo <span aria-hidden="true">&darr;</span></a>
             </div>
-          )}
-        </section>
-
-        <section id="preview" className="landing-preview" aria-label="Product Preview">
-          <div className="preview-bar">
-            <span className="preview-title">PR #24 • auth/services.py</span>
-            <div className="preview-tabs" role="tablist" aria-label="Preview modes">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={previewTab === "diff"}
-                className={`filter-tab ${previewTab === "diff" ? "is-active" : ""}`}
-                onClick={() => setPreviewTab("diff")}
-              >
-                Diff View
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={previewTab === "findings"}
-                className={`filter-tab ${previewTab === "findings" ? "is-active" : ""}`}
-                onClick={() => setPreviewTab("findings")}
-              >
-                Findings (2)
-              </button>
-            </div>
-          </div>
-
-          <div className="preview-body">
-            {previewTab === "diff" ? (
-              <>
-                <div className="preview-code">
-                  <div className="preview-line is-del">
-                    <span className="preview-ln">13</span>
-                    <span>- query = &quot;SELECT * FROM users WHERE name = &apos;&quot; + user + &quot;&apos;&quot;</span>
-                  </div>
-                  <div className="preview-line is-add">
-                    <span className="preview-ln">13</span>
-                    <span>+ query = &quot;SELECT * FROM users WHERE name = %s&quot;</span>
-                  </div>
-                  <div className="preview-line is-add">
-                    <span className="preview-ln">14</span>
-                    <span>+ cursor.execute(query, [user])</span>
-                  </div>
-                  <div className="preview-line">
-                    <span className="preview-ln">15</span>
-                    <span>  return cursor.fetchall()</span>
-                  </div>
-                </div>
-                <div className="card card-compact" style={{ display: "grid", gap: "8px" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <SeverityBadge severity="high" />
-                    <span className="badge">SQL Injection</span>
-                    <span className="muted" style={{ fontSize: "0.75rem" }}>Line 13</span>
-                  </div>
-                  <p style={{ fontSize: "0.8125rem", fontWeight: 500 }}>
-                    String concatenation in SQL query allows untrusted input to alter query structure.
-                  </p>
-                  <p className="muted" style={{ fontSize: "0.75rem" }}>
-                    Use parameterized queries instead of string formatting. Review all suggested fixes before applying.
-                  </p>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="card card-compact" style={{ display: "grid", gap: "6px" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <SeverityBadge severity="high" />
-                    <span style={{ fontWeight: 600 }}>Parameterized SQL query recommended</span>
-                  </div>
-                  <span className="muted" style={{ fontSize: "0.75rem" }}>auth/services.py • Line 13</span>
-                </div>
-                <div className="card card-compact" style={{ display: "grid", gap: "6px" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <SeverityBadge severity="medium" />
-                    <span style={{ fontWeight: 600 }}>Missing division-by-zero guard</span>
-                  </div>
-                  <span className="muted" style={{ fontSize: "0.75rem" }}>metrics/ratio.py • Line 19</span>
-                </div>
-              </>
-            )}
-          </div>
-        </section>
-
-        <section id="workflow" className="landing-section">
-          <h2 className="section-heading">How GitBuddy works</h2>
-          <div className="workflow-grid">
-            {WORKFLOW_STEPS.map((step) => (
-              <div key={step.num} className="workflow-card">
-                <span className="workflow-step-num">{step.num}</span>
-                <h3 style={{ fontSize: "0.9375rem", fontWeight: 600 }}>{step.title}</h3>
-                <p className="muted" style={{ fontSize: "0.8125rem" }}>{step.desc}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section id="features" className="landing-section">
-          <h2 className="section-heading">Built for practical code review</h2>
-          <div className="features-grid">
-            {FEATURES.map((f) => (
-              <div key={f.title} className="card card-compact">
-                <h3 style={{ fontSize: "0.9375rem", fontWeight: 600, marginBottom: "4px" }}>{f.title}</h3>
-                <p className="muted" style={{ fontSize: "0.8125rem" }}>{f.desc}</p>
-              </div>
-            ))}
-          </div>
+            <p className="welcome-note">Choose your account on GitHub to open your workspace.</p>
+            {authError && <div role="alert" className="landing-error-notice">{authError}</div>}
+          </section>
+          <SampleReview />
+        </div>
+        <section id="workflow" className="welcome-workflow">
+          <div className="workflow-heading"><h2>Inside the workspace</h2><button disabled={openingGitHub} className="btn-demo-pill welcome-secondary" onClick={openWalkthrough}>Open full walkthrough <span aria-hidden="true">&rarr;</span></button></div>
+          <p className="welcome-note">Start with the shipping example in the review editor. GitHub sign-in is required when guest workspaces are disabled.</p>
+          <div className="welcome-steps">{workflow.map(([label, title, text]) => <article key={label}><small>{label}</small><h3>{title}</h3><p>{text}</p></article>)}</div>
         </section>
       </main>
-
-      <footer className="landing-footer">
-        <p>GitBuddy AI • Django REST Framework, PostgreSQL, Redis, Celery &amp; React</p>
-      </footer>
     </div>
   );
 }

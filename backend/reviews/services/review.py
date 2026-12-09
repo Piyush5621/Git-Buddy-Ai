@@ -107,10 +107,10 @@ def findings_for(result, total_lines, additions=None):
     return findings
 
 
-def analyze(tenant, code, language, is_diff=False, repo_context=None, *, user=None, operation_id=None):
+def analyze(tenant, code, language, is_diff=False, repo_context=None, *, pr_metadata=None, user=None, operation_id=None):
     has_ctx = bool(repo_context and repo_context.get("context"))
     commit_sha = repo_context.get("commit_sha", "") if has_ctx else ""
-    identity = [tenant.pk, model_name(), code, language, is_diff, has_ctx, commit_sha]
+    identity = [tenant.pk, model_name(), code, language, is_diff, has_ctx, commit_sha, pr_metadata, (repo_context or {}).get("context", [])]
     key = "review-v2-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     result = cache.get(key)
     if result is None:
@@ -118,6 +118,7 @@ def analyze(tenant, code, language, is_diff=False, repo_context=None, *, user=No
             code,
             language,
             is_diff=is_diff,
+            **({"pr_metadata": pr_metadata} if pr_metadata else {}),
             repo_context=repo_context if has_ctx else None,
             organization=tenant,
             user=user,
@@ -197,6 +198,7 @@ def review_patches(tenant, user, url, files, limited=False, token=None):
         index_version_id=idx.id if idx else None,
         fallback_reason=fallback_reason,
         user=user,
+        pr_metadata={**meta, "url": url, "trigger": "manual"},
     )
     op_id = fields.pop("_operation_id", None)
     return persist(tenant, user, issues, operation_id=op_id, **fields)
@@ -217,9 +219,12 @@ def analyze_patches(
     index_version_id: int | None = None,
     fallback_reason: str = "",
     user=None,
+    operation_id=None,
+    pr_metadata=None,
+    set_stage=None,
 ):
     t0 = time.monotonic()
-    pr_operation_id = uuid.uuid4()
+    pr_operation_id = operation_id or uuid.uuid4()
     patches = {f["filename"]: f["patch"] for f in files}
     supplied_diff_lines = {fn: added_lines(p) for fn, p in patches.items()}
     index_obj = (
@@ -233,12 +238,15 @@ def analyze_patches(
     token_usage = None
 
     for filename, patch in patches.items():
+        if set_stage:
+            set_stage("analyzing")
         try:
             result = analyze(
                 tenant,
                 patch,
                 filename,
                 is_diff=True,
+                pr_metadata=pr_metadata,
                 repo_context=repo_context,
                 user=user,
                 operation_id=pr_operation_id,
@@ -256,13 +264,15 @@ def analyze_patches(
         if result.get("token_usage") and token_usage is None:
             token_usage = result["token_usage"]
 
+        if set_stage:
+            set_stage("validating_findings")
         additions = supplied_diff_lines[filename]
         raw_findings = findings_for(result, max(additions, default=0), additions)
         validated_findings = _apply_validation(
             raw_findings,
             is_heuristic=(result["status"] == "heuristic"),
             target_file=filename,
-            supplied_diff_lines=supplied_diff_lines,
+            supplied_diff_lines={filename: additions},
             repo_context=repo_context if result.get("context_used") else None,
             index_version=index_obj if result.get("context_used") else None,
         )
@@ -315,6 +325,8 @@ def analyze_patches(
     ]
 
     context_metadata = {
+        "pr": pr_metadata or {},
+        "files": getattr(files, "manifest", None) or {f["filename"]: {k: v for k, v in f.items() if k not in ("filename", "patch")} for f in files},
         "context_included": used_rag,
         "statistics": ctx_stats,
         "context_references": ctx_refs,

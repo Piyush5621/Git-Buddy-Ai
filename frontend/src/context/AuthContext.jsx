@@ -4,6 +4,7 @@ import {
   exchangeGitHubCode,
   getCurrentUser,
   getGitHubAuthUrl,
+  getDemoAvailability,
   getActiveOrgId,
   getToken,
   loginDemo,
@@ -15,13 +16,17 @@ import {
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
+  const [walkthrough, setWalkthrough] = useState(false);
   const [user, setUser] = useState(null);
   const [organizations, setOrganizations] = useState([]);
   const [activeOrg, setActiveOrg] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [openingGitHub, setOpeningGitHub] = useState(false);
   const [authError, setAuthError] = useState(null);
 
   useEffect(() => {
+    function restorePage() { setOpeningGitHub(false); }
+    window.addEventListener("pageshow", restorePage);
     function clearSession() {
       setToken(null);
       setActiveOrgId(null);
@@ -39,6 +44,7 @@ export function AuthProvider({ children }) {
     window.addEventListener("session-expired", clearSession);
     return () => {
       window.removeEventListener("session-expired", clearSession);
+      window.removeEventListener("pageshow", restorePage);
       window.removeEventListener("storage", reloadSharedSession);
     };
   }, []);
@@ -54,10 +60,16 @@ export function AuthProvider({ children }) {
       const urlParams = new URLSearchParams(window.location.search);
       const code = urlParams.get("code");
 
-      if (code) {
+      const pendingWalkthrough = sessionStorage.getItem("gitbuddy_walkthrough") === "1";
+      sessionStorage.removeItem("gitbuddy_walkthrough");
+      if (urlParams.has("error") && window.location.pathname === "/auth/callback") {
+        window.history.replaceState({}, document.title, "/");
+        setAuthError(urlParams.get("error") === "access_denied" ? "GitHub sign-in was cancelled. You can try again." : "GitHub could not complete sign-in. Please try again.");
+      } else if (code) {
         window.history.replaceState({}, document.title, "/");
         try {
           const authData = await exchangeGitHubCode(code, urlParams.get("state"));
+          setWalkthrough(pendingWalkthrough);
           setToken(authData.token);
           setUser(authData.user);
           setOrganizations(authData.organizations || []);
@@ -111,27 +123,43 @@ export function AuthProvider({ children }) {
     initAuth();
   }, []);
 
-  async function handleLoginGitHub() {
+  async function handleLoginGitHub(startWalkthrough = false) {
+    if (openingGitHub) return;
+    setOpeningGitHub(true);
     setAuthError(null);
     try {
       const data = await getGitHubAuthUrl();
       if (!data.client_id_configured || !data.url) {
-        setAuthError(
-          "GitHub OAuth is not configured on the server yet. Please add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET to backend/.env, or use 1-Click Demo Login below!"
-        );
+        setOpeningGitHub(false);
+        setAuthError(data.message || "GitHub sign-in is unavailable. You can still explore the sample review.");
         return;
       }
+      if (startWalkthrough === true) sessionStorage.setItem("gitbuddy_walkthrough", "1");
+      else sessionStorage.removeItem("gitbuddy_walkthrough");
       window.location.href = data.url;
     } catch (err) {
+      setOpeningGitHub(false);
       setAuthError(err.message || "Failed to initiate GitHub OAuth.");
     }
   }
 
-  async function handleLoginDemo(username = "developer") {
+  async function openWalkthrough() {
+    setAuthError(null);
+    try {
+      const availability = await getDemoAvailability();
+      if (availability.enabled) await handleLoginDemo("developer", true);
+      else await handleLoginGitHub(true);
+    } catch (err) {
+      setAuthError(err.message);
+    }
+  }
+
+  async function handleLoginDemo(username = "developer", startWalkthrough = false) {
     setAuthError(null);
     setLoading(true);
     try {
       const authData = await loginDemo(username);
+      setWalkthrough(startWalkthrough);
       setToken(authData.token);
       setUser(authData.user);
       setOrganizations(authData.organizations || []);
@@ -164,6 +192,7 @@ export function AuthProvider({ children }) {
 
   function handleSwitchOrg(org) {
     if (!org) return;
+    setWalkthrough(false);
     setActiveOrg(org);
     setActiveOrgId(org.id);
   }
@@ -191,6 +220,9 @@ export function AuthProvider({ children }) {
         loading,
         authError,
         setAuthError,
+        openingGitHub,
+        walkthrough,
+        openWalkthrough,
         loginWithGitHub: handleLoginGitHub,
         loginWithDemo: handleLoginDemo,
         logout: handleLogout,

@@ -182,7 +182,7 @@ export default function CodePanel({
           <div className="code-scroll-container" ref={scrollRef}>
             {activeEvidence && (
               <div className="coverage-notice" style={{ margin: "10px 12px" }}>
-                Partial snippet ({activeEvidence.file}:{activeEvidence.start_line}–{activeEvidence.end_line}) · {activeEvidence.explanation || "Supporting evidence"}
+                Partial snippet ({activeEvidence.file}:{activeEvidence.start_line}–{activeEvidence.end_line}) · {activeEvidence.explanation || "Supporting evidence"} {commitSha && <code>@{commitSha.slice(0, 7)}</code>}
               </div>
             )}
             {!activeEvidence && reviewSource === "pr" && sourceData && (

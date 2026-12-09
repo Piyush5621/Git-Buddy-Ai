@@ -20,6 +20,13 @@ export default function IssueCard({ issue, selected, onSelect, onFeedback, onSta
   const [error, setError] = useState("");
 
   const fixCode = issue.proposed_replacement || issue.suggested_fix;
+  const reviewStatus = issue.review_status || "open";
+  const reviewStatusLabels = {
+    open: "Open",
+    addressed: "Addressed",
+    dismissed: "Dismissed",
+    needs_discussion: "Needs discussion",
+  };
 
   async function handleCopy(e) {
     e.stopPropagation();
@@ -71,11 +78,14 @@ export default function IssueCard({ issue, selected, onSelect, onFeedback, onSta
 
   return (
     <article
-      className={`issue-card${selected ? " is-selected" : ""}`}
+      className={`issue-card issue-status-${reviewStatus}${selected ? " is-selected" : ""}`}
       onClick={() => onSelect(issue)}
     >
       <div className="issue-meta">
         <SeverityBadge severity={issue.severity} />
+        <span className={`review-status-badge review-status-${reviewStatus}`}>
+          {reviewStatusLabels[reviewStatus]}
+        </span>
         <span className="badge">{issue.category}</span>
         {issue.file && <span className="badge" style={{ fontFamily: "var(--font-mono)" }}>{issue.file}</span>}
         <span className="badge">{lineLabel}</span>
@@ -210,7 +220,7 @@ export default function IssueCard({ issue, selected, onSelect, onFeedback, onSta
           )}
           <select
             aria-label="Developer review status"
-            className="select issue-status-select"
+            className={`select issue-status-select review-status-select-${reviewStatus}`}
             style={{ height: "28px", fontSize: "0.75rem" }}
             value={issue.review_status || "open"}
             disabled={savingStatus}

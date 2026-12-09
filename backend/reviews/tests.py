@@ -55,6 +55,40 @@ class WorkflowTests(APITestCase):
     def post(self, path, data, **headers):
         return self.client.post("/api/" + path, data, format="json", **headers)
 
+    @patch("reviews.tasks.post_pr_comment", return_value={"id": 77})
+    @patch("reviews.tasks.fetch_pr_files")
+    @patch("reviews.tasks.fetch_pr_metadata")
+    def test_webhook_pr_revisions_and_shared_head(self, metadata, files, comment):
+        from .views import installation_secret
+        files.return_value = self.files, False
+        UserProfile.objects.create(user=self.user, github_token=seal("fixture"))
+        hook = RepositoryHook.objects.create(repository="example/project", organization=self.org,
+                                             installer=self.user, hook_id=1)
+        for i, (number, action, sha) in enumerate(((7, "opened", "a"), (8, "reopened", "a"), (7, "synchronize", "b"))):
+            sha *= 40
+            url = f"https://github.com/example/project/pull/{number}"
+            body = json.dumps({"action": action, "repository": {"id": 100, "name": "project", "owner": {"login": "example"}},
+                               "pull_request": {"number": number, "html_url": url, "head": {"sha": sha},
+                                                "title": f"Review {number}"}}).encode()
+            key = f"revision-{i}"
+            signature = hmac.new(installation_secret("unit-test", hook).encode(), body, hashlib.sha256).hexdigest()
+            response = self.client.generic("POST", "/api/webhooks/github/", body, content_type="application/json",
+                                           HTTP_X_HUB_SIGNATURE_256="sha256=" + signature,
+                                           HTTP_X_GITHUB_EVENT="pull_request", HTTP_X_GITHUB_DELIVERY=key)
+            self.assertEqual(response.status_code, 202)
+            metadata.return_value = {"head_sha": sha, "is_fork": True}
+            process_delivery.run(key)
+            review = WebhookDelivery.objects.get(pk=key).review
+            self.assertEqual((review.pr_url, review.commit_sha), (url, sha))
+            self.assertEqual(review.context_metadata["pr"]["action"], action)
+            self.assertEqual(comment.call_args.args[:3], ("example", "project", number))
+        response = self.client.get("/api/repos/example/project/pulls/")
+        self.assertEqual(len(response.data["deliveries"]), 3)
+        self.assertEqual(comment.call_count, 3)
+        OrganizationMember.objects.create(user=self.user, organization=self.other, role="owner")
+        self.assertEqual(self.client.get("/api/repos/example/project/pulls/",
+                         HTTP_X_ORGANIZATION_ID=str(self.other.pk)).status_code, 404)
+
     def test_auth_expiration_and_revocation(self):
         self.assertFalse(ApiToken.objects.filter(key=self.key).exists())
         self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
@@ -113,11 +147,19 @@ class WorkflowTests(APITestCase):
         self.assertEqual(self.post("auth/github/callback/", {"code": "code"}).status_code, 400)
         github.assert_not_called()
         url = self.client.get("/api/auth/github/url/").data["url"]
-        state = parse_qs(urlparse(url).query)["state"][0]
+        params = parse_qs(urlparse(url).query)
+        state = params["state"][0]
+        self.assertEqual(params["prompt"], ["select_account"])
+        self.assertEqual(params["code_challenge_method"], ["S256"])
         github.side_effect = [Mock(**{"json.return_value": {"access_token": "fake-token"}}),
                               Mock(**{"json.return_value": {"id": 25, "login": "member"}})]
         response = self.post("auth/github/callback/", {"state": state, "code": "code"})
         self.assertEqual(response.status_code, 200)
+        import base64
+        exchange = github.call_args_list[0].kwargs["json"]
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(exchange["code_verifier"].encode()).digest()).decode().rstrip("=")
+        self.assertEqual(params["code_challenge"], [challenge])
+        self.assertEqual(params["redirect_uri"], [exchange["redirect_uri"]])
         profile = UserProfile.objects.get(github_id="25")
         self.assertNotEqual(profile.user_id, self.user.pk)
         self.assertNotEqual(profile.github_token, "fake-token")
@@ -230,6 +272,21 @@ class WorkflowTests(APITestCase):
         self.assertEqual(result.data["status"], "partial")
         self.assertIn("Gemini unavailable", result.data["summary"])
 
+    @patch("reviews.services.github._safe_github_request")
+    def test_changed_files_pagination_and_manifest(self, github):
+        github.side_effect = [
+            Mock(status_code=200, links={"next": {"rel": "next", "url": "https://api.github.com/repos/example/project/pulls/7/files?page=2"}}, **{"json.return_value": [
+                {"filename": "photo.png", "status": "added", "additions": 0, "deletions": 0}]}),
+            Mock(status_code=200, links={}, **{"json.return_value": [
+                {**self.files[0], "status": "renamed", "previous_filename": "old.py", "additions": 2, "deletions": 1}]}),
+        ]
+        files, limited = fetch_pr_files(self.url)
+        self.assertTrue(limited)
+        self.assertEqual([f["filename"] for f in files], ["module.py"])
+        self.assertEqual(files.manifest["photo.png"]["omitted"], "patch_unavailable")
+        self.assertEqual(files.manifest["module.py"]["previous_filename"], "old.py")
+        self.assertEqual(github.call_args.kwargs["params"]["page"], 2)
+
     def test_existing_credentials_migration(self):
         from importlib import import_module
         from django.apps import apps
@@ -285,6 +342,38 @@ class Phase01InfrastructureTests(APITestCase):
             "HTTP_X_GITHUB_DELIVERY": delivery,
             "HTTP_X_HUB_SIGNATURE_256": "sha256=" + sig,
         }
+
+    @patch("reviews.tasks.post_review_status")
+    def test_required_status_lifecycle_and_shared_sha(self, post):
+        from .tasks import finish, publish_merge_status
+        self.hook.required_review_branch = "main"
+        self.hook.save()
+        sha = "a" * 40
+        def delivery(number, branch="main"):
+            return WebhookDelivery.objects.create(delivery_id=f"status-{number}", payload_digest=str(number)*64,
+                repository=self.hook.repository, installation_pk=self.hook.pk, installer_pk=self.user.pk,
+                organization=self.org, pull_number=number, pr_metadata={"base_branch": branch, "head_sha": sha},
+                status="queued", merge_status="send_pending")
+        first = delivery(1)
+        publish_merge_status.run(first.pk)
+        self.assertEqual(post.call_args.args[2], "pending")
+        review = Review.objects.create(organization=self.org, status="ai", commit_sha=sha,
+            patches={"file.py": "@@ -0,0 +1 @@\n+pass"})
+        finish(WebhookDelivery.objects.filter(pk=first.pk), "completed", review=review)
+        publish_merge_status.run(first.pk)
+        self.assertEqual(post.call_args.args[2], "success")
+        other = delivery(2)
+        finish(WebhookDelivery.objects.filter(pk=other.pk), "failed")
+        publish_merge_status.run(other.pk)
+        self.assertEqual(post.call_args.args[2], "error")
+        Issue.objects.create(review=review, severity="high", confidence=90)
+        WebhookDelivery.objects.filter(pk=first.pk).update(merge_status="send_final")
+        publish_merge_status.run(first.pk)
+        self.assertEqual(post.call_args.args[2], "failure")
+        ignored = delivery(3, "develop")
+        publish_merge_status.run(ignored.pk)
+        publish_merge_status.run(first.pk)
+        self.assertEqual(post.call_count, 4)
 
     def test_health_ready_and_db_unavailability(self):
         self.assertEqual(self.client.get("/health/ready/").status_code, 200)
@@ -366,6 +455,32 @@ class Phase01InfrastructureTests(APITestCase):
                 self.assertEqual(job.last_error, "ConnectionError")
             else:
                 self.assertEqual(job.status, "failed")
+
+    @patch("reviews.tasks.post_pr_comment")
+    @patch("reviews.tasks.fetch_pr_metadata")
+    @patch("reviews.tasks.fetch_pr_files")
+    def test_stale_delivery_and_denied_comment(self, fetch, metadata, comment):
+        from .services.github import CommentAccessDenied
+        from .models import AIUsageLog
+        fetch.return_value = self.files, False
+        metadata.return_value = {"head_sha": "b" * 40, "is_fork": True}
+        comment.side_effect = CommentAccessDenied()
+        for key, head in (("stale", "a"), ("denied", "b")):
+            job = WebhookDelivery.objects.create(delivery_id=key, payload_digest=head * 64,
+                organization=self.org, repository="example/project", pull_number=9,
+                installation_pk=self.hook.pk, installer_pk=self.user.pk,
+                pr_metadata={"head_sha": head * 40}, status="queued", available_at=timezone.now())
+            process_delivery.run(job.pk)
+            job.refresh_from_db()
+            if key == "stale":
+                self.assertEqual(job.last_error, "revision_superseded")
+                self.assertIsNone(job.review_id)
+                self.assertFalse(AIUsageLog.objects.exists())
+                comment.assert_not_called()
+            else:
+                self.assertEqual((job.status, job.last_error), ("needs_attention", "comment_access_denied"))
+                self.assertIsNotNone(job.review_id)
+                comment.assert_called_once()
 
     @patch("reviews.tasks.find_review_comment")
     @patch("reviews.tasks.post_pr_comment")
@@ -1112,6 +1227,14 @@ class Phase3ACoreRAGTests(APITestCase):
         idx_job = IndexingJob.objects.get(target_commit="prhead2")
         self.assertFalse(idx_job.is_branch_head)
 
+        # Give the commit-specific index time to finish without consuming a generation attempt.
+        WebhookDelivery.objects.filter(pk=job.pk).update(available_at=timezone.now() - timedelta(seconds=1))
+        process_delivery.run(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.last_error, "waiting_for_index")
+        self.assertIsNone(job.review_id)
+        self.assertEqual(job.attempts, 1)
+
         # Simulate indexing failure -> webhook falls back cleanly to diff_only + heuristic (no GEMINI_API_KEY)
         IndexingJob.objects.filter(pk=idx_job.pk).update(status=IndexingJob.STATUS_FAILED)
         WebhookDelivery.objects.filter(pk="deliv-rag-1").update(available_at=timezone.now() - timedelta(seconds=1))
@@ -1768,6 +1891,7 @@ class Phase5BOptimizationAndReliabilityTests(APITestCase):
         # PR-specific index must not overwrite default-branch active_index
         self._run_job("sha_pr_branch", is_branch_head=False)
         self.assertEqual(self.repo.active_index_id, main_idx.id)
+        self.assertEqual(self.repo.indexing_status, main_idx.status)
         rev.refresh_from_db()
         self.assertEqual(rev.index_version_id, main_idx.id)
 

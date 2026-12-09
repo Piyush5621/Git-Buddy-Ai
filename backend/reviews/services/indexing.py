@@ -105,6 +105,17 @@ def _count_parsed_symbols(symbols_data: list[dict]) -> tuple[int, int]:
     return func_count, class_count
 
 
+def _publish_active_index(job, index, now):
+    repositories = Repository.objects.filter(pk=job.repository_id)
+    if not job.is_branch_head:
+        # A PR index can bootstrap an empty repository until the first branch build starts.
+        repositories = repositories.filter(active_index__isnull=True).exclude(
+            indexing_status__in=(Repository.STATUS_QUEUED, Repository.STATUS_BUILDING)
+        )
+    repositories.update(active_index=index, last_indexed_commit=index.commit_sha,
+                        indexing_status=index.status, updated_at=now)
+
+
 def execute_indexing_job(job, owned_qs, token: str, *, force_rebuild: bool = False):
     """Fetch repository tree at a single commit SHA, reuse compatible/unchanged files, parse changes, and resolve dependencies."""
     repo = job.repository
@@ -129,16 +140,7 @@ def execute_indexing_job(job, owned_qs, token: str, *, force_rebuild: bool = Fal
             with transaction.atomic():
                 if not owned_qs.select_for_update().exists():
                     raise RuntimeError("Indexing lease lost before reuse.")
-                repo_updates = {"updated_at": now}
-                if job.is_branch_head or not repo.active_index_id:
-                    repo_updates.update(
-                        {
-                            "active_index": existing_complete,
-                            "last_indexed_commit": commit_sha,
-                            "indexing_status": existing_complete.status,
-                        }
-                    )
-                Repository.objects.filter(pk=repo.pk).update(**repo_updates)
+                _publish_active_index(job, existing_complete, now)
                 owned_qs.update(
                     status=IndexingJob.STATUS_COMPLETED,
                     total_discovered_files=existing_complete.total_discovered_files,
@@ -188,7 +190,8 @@ def execute_indexing_job(job, owned_qs, token: str, *, force_rebuild: bool = Fal
         parser_version=PARSER_VERSION,
     )
     owned_qs.update(index_version=index_version, total_discovered_files=len(blobs))
-    Repository.objects.filter(pk=repo.pk).update(indexing_status=Repository.STATUS_BUILDING)
+    if job.is_branch_head:
+        Repository.objects.filter(pk=repo.pk).update(indexing_status=Repository.STATUS_BUILDING)
 
     eligible_entries = []
     skipped_count = 0
@@ -505,16 +508,7 @@ def execute_indexing_job(job, owned_qs, token: str, *, force_rebuild: bool = Fal
             index_version.completed_at = now
             index_version.save()
 
-            repo_updates = {"updated_at": now}
-            if job.is_branch_head or not repo.active_index_id:
-                repo_updates.update(
-                    {
-                        "active_index": index_version,
-                        "last_indexed_commit": commit_sha,
-                        "indexing_status": final_index_status,
-                    }
-                )
-            Repository.objects.filter(pk=repo.pk).update(**repo_updates)
+            _publish_active_index(job, index_version, now)
             owned_qs.update(
                 status=final_job_status,
                 processed_files=processed,

@@ -14,6 +14,7 @@ CHROME = os.getenv("CHROME_BIN") or shutil.which("google-chrome") or shutil.whic
     Path(os.environ.get("ProgramFiles", "")) / "Google/Chrome/Application/chrome.exe"
 )
 FIXTURE = """
+const testingCallback = location.pathname === "/auth/callback";
 const orgs = [{id:1,name:"First",role:"owner",member_count:1},{id:2,name:"Second",role:"owner",member_count:1}];
 const issue1 = {id:10,file:"",line:2,severity:"high",category:"Security",problem:"Hardcoded secret",why_it_matters:"Exposes credentials",suggested_fix:"Use env var",original_source:"token = 'workspace_one_source'",proposed_replacement:"token = os.getenv('TOKEN')",confidence:92,feedback:"",review_status:"open",validation_status:"source_verified"};
 const review = {id:4,source:"code",code:"x = 1\\ntoken = 'workspace_one_source'",language:"Python",
@@ -29,11 +30,23 @@ window.fetch = async (url, options = {}) => {
   const path = new URL(url).pathname;
   const method = (options.method || "GET").toUpperCase();
   const first = options.headers && options.headers["X-Organization-Id"] === "1";
+  if (path.endsWith("/auth/github/url/")) return Response.json({client_id_configured:true,
+    url:location.href + "#github-account-picker"});
+  if (path.endsWith("/auth/github/callback/")) {
+    const body = JSON.parse(options.body);
+    if (options.credentials !== "include" || body.code !== "test-code" || body.state !== "test-state") throw Error("Invalid OAuth exchange");
+    return Response.json({user:{id:2,username:"github-user"},token:"github-session",organizations:orgs,active_organization:orgs[0]});
+  }
+  if (path.endsWith("/demo-login/") && method === "GET") return Response.json({enabled:true});
   if (path.endsWith("/demo-login/")) return Response.json({user:{id:1,username:"demo",profile:{github_id:"101",github_username:"demo"}},token:"t",
       organizations:orgs,active_organization:orgs[0]});
   if (path.endsWith("/repos/")) return Response.json({
-    repositories:[{id:77,name:"demo-repo",full_name:"acme/demo-repo",owner:"acme",private:false,language:"Python",html_url:"https://github.com/acme/demo-repo",default_branch:"main",webhook_active:false,indexing_status:"complete",last_indexed_commit:"abc1234"}],
+    repositories:[{id:77,name:"demo-repo",full_name:"acme/demo-repo",owner:"acme",private:false,language:"Python",html_url:"https://github.com/acme/demo-repo",default_branch:"main",webhook_active:true,indexing_status:"complete",last_indexed_commit:"abc1234"}],
     webhook_url:"http://localhost:8000/api/webhooks/github/", total_count:1
+  });
+  if (path.endsWith("/repos/acme/demo-repo/pulls/")) return Response.json({
+    pulls:[{number:12,title:"Review changes",state:"open"}],
+    deliveries:[{number:12,stage:"completed",review_id:5,commit:"abc1234",reviewed_at:"2026-01-01",findings:1,high:0,medium:1,low:0}]
   });
   if (path.endsWith("/repos/acme/demo-repo/index/status/")) return Response.json({
     repository:{id:1,full_name:"acme/demo-repo",indexing_status:"complete",last_indexed_commit:"abc1234",active_index:{id:1,commit_sha:"abc1234",branch:"main",status:"complete",eligible_files:2,parsed_python_files:1,text_indexed_files:1,skipped_files:0,failed_files:0,function_count:1,class_count:1}},
@@ -114,9 +127,22 @@ async function until(selector) {
 }
 window.addEventListener("load", async () => {
   try {
+    if (location.search.includes("oauth_smoke")) {
+      (await until(".welcome-primary")).click();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (location.hash !== "#github-account-picker") throw Error("GitHub sign-in did not redirect");
+      document.body.dataset.result = "passed";
+      return;
+    }
+    if (testingCallback) {
+      await until(".dashboard-view");
+      if (location.search || !localStorage.getItem("codereview_token")) throw Error("Callback did not establish session");
+      document.body.dataset.result = "passed";
+      return;
+    }
     // 1. Landing headline & theme switching
     const title = await until(".landing-hero-title");
-    if (!title.textContent.includes("Understand your code. Review with confidence.")) {
+    if (!title.textContent.includes("See the evidence.")) {
       throw Error("Missing landing headline");
     }
     const themeBtns = document.querySelectorAll(".theme-seg-btn");
@@ -127,8 +153,18 @@ window.addEventListener("load", async () => {
     await new Promise(r => setTimeout(r, 50));
     if (document.documentElement.dataset.theme !== "light") throw Error("Light theme not applied");
 
+    const sample = await until(".sample-run");
+    sample.click();
+    await until(".sample-cases .fail");
+    sample.click();
+    await until(".line-fixed");
+    if (document.querySelectorAll(".sample-cases .pass").length !== 3) throw Error("Sample fix verification failed");
+    sample.click();
     // 2. Demo login -> Dashboard (including compact Today's AI Usage summary)
     (await until(".btn-demo-pill")).click();
+    const editor = await until("textarea");
+    if (!editor.value.includes("shippingFee")) throw Error("Walkthrough draft missing");
+    document.querySelector('[data-nav="dashboard"]').click();
     await until(".dashboard-view");
     await until(".dashboard-ai-summary");
 
@@ -210,6 +246,14 @@ window.addEventListener("load", async () => {
     (await until(".history-card")).click();
     await until(".tab-pane:not(.is-hidden) .review-workspace-grid .summary-body");
 
+    (await until('[data-nav="repositories"]')).click();
+    await until(".repository-table, .panel-body table, table");
+    Array.from(document.querySelectorAll("button")).find(b => b.textContent.trim() === "Pull requests").click();
+    (await until('section[aria-label="Repository pull requests"] article button')).click();
+    (await until(".tab-pane:not(.is-hidden) .issue-card")).click();
+    const selectedLine = await until(".diff-line.is-highlighted");
+    if (!selectedLine.textContent.includes("y = 2")) throw Error("Finding selected the wrong diff line");
+
     // 6. Settings page
     (await until('[data-nav="settings"]')).click();
     await until(".settings-view");
@@ -244,6 +288,11 @@ with TemporaryDirectory() as temporary:
     index.write_text(index.read_text(encoding="utf8").replace("<head>", "<head><script>" + FIXTURE + "</script>"), encoding="utf8")
 
     class Handler(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/auth/callback?"):
+                self.path = "/index.html"
+            super().do_GET()
+
         def end_headers(self):
             self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
             super().end_headers()
@@ -251,13 +300,13 @@ with TemporaryDirectory() as temporary:
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(site))) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         try:
-            for width, height in [(1440, 900), (1024, 768), (768, 1024), (390, 844)]:
+            for width, height, query in [(1440,900,"?oauth_smoke"), (1280,900,"auth/callback?code=test-code&state=test-state"), (1440,900,""), (1024,768,""), (768,1024,""), (390,844,"")]:
                 result = subprocess.run([
                     CHROME, "--headless", "--disable-gpu", "--no-first-run",
                     "--disable-background-networking",
                     f"--window-size={width},{height}",
-                    "--user-data-dir=" + str(directory / f"profile_{width}"),
-                    "--dump-dom", "--virtual-time-budget=15000", f"http://127.0.0.1:{server.server_port}"
+                    "--user-data-dir=" + str(directory / f"profile_{width}_{bool(query)}"),
+                    "--dump-dom", "--virtual-time-budget=15000", f"http://127.0.0.1:{server.server_port}/{query}"
                 ], capture_output=True, timeout=45, check=True)
                 if b'data-result="passed"' not in result.stdout:
                     result_attribute = re.search(rb'<body[^>]*>', result.stdout)

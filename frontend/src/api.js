@@ -121,6 +121,10 @@ export function chatWithIssueAI(issueId, question, history = []) {
   });
 }
 
+export function listRepositoryPulls(repo, github = false) {
+  return request("/repos/" + repo.split("/").map(encodeURIComponent).join("/") + "/pulls/" + (github ? "?github=1" : ""));
+}
+
 export function listUserRepos() {
   return request("/repos/");
 }
@@ -141,6 +145,10 @@ export function exchangeGitHubCode(code, state) {
     method: "POST",
     body: JSON.stringify({ code, state }),
   });
+}
+
+export function getDemoAvailability() {
+  return request("/auth/demo-login/");
 }
 
 export function loginDemo(username = "developer") {
